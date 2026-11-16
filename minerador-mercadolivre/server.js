@@ -156,7 +156,16 @@ function parseCleanPrice(ariaLabel, fractionText, centsText) {
 function isLegitProduct(title, price) {
   if (!title || !price || price < 5 || price > 50000) return false;
   const lower = title.toLowerCase();
-  const blackList = ['cartão presente', 'gift card', 'razer gold', 'google play', 'playstation store', 'xbox live', 'roblox', 'recarga de celular'];
+  const blackList = [
+    // Gift cards e moedas virtuais
+    'cartão presente', 'gift card', 'razer gold', 'google play', 'playstation store', 'xbox live', 'roblox', 'recarga de celular',
+    // 3D Printing / Filamentos (muito técnico para grupo geral de promoções)
+    'filamento', 'filamento pla', 'filamento petg', 'filamento abs', 'filamento 3d', 'impressora 3d', 'caneta 3d', 'resina 3d', 'bico impressora', 'hotend', 'extrusora',
+    // Peças industriais / consumíveis pesados / miudezas
+    'eletrodo de solda', 'eletrodo 6013', 'eletrodo 7018', 'disco de corte', 'disco de desbaste', 'disco flap', 'broca para concreto', 'broca sds', 'rebolo', 'macho tarracha', 'tarraxa',
+    // Peças de reposição automotiva que ninguém compra por impulso
+    'retentor', 'junta cabeçote', 'junta do cabecote', 'carburador', 'chicote eletrico', 'bico injetor', 'reparo bico', 'disco de tacografo', 'pastilha de freio', 'cilindro mestre'
+  ];
   return !blackList.some(term => lower.includes(term));
 }
 
@@ -1077,7 +1086,12 @@ function recordProductPosted(product) {
 // (ex: várias parafusadeiras, várias creatinas ou fones seguidos)
 // ==========================================================
 const PRODUCT_FAMILIES = {
-  ferramentas_perfuracao: ['parafusadeira', 'furadeira', 'martelete', 'chave de impacto'],
+  ferramentas_geral: [
+    'parafusadeira', 'furadeira', 'martelete', 'chave de impacto', 'esmerilhadeira',
+    'tico tico', 'serra circular', 'serra marmore', 'moto esmeril', 'compressor de ar',
+    'plaina eletrica', 'soprador termico', 'multimetro', 'alicate amperimetro',
+    'jogo de ferramentas', 'maleta de ferramentas', 'jogo de chaves', 'jogo de soquete'
+  ],
   suplementos: ['creatina', 'whey', 'hipercalorico', 'pre treino', 'bcaa', 'albumina'],
   audio_pessoal: ['fone de ouvido', 'headset', 'headphone', 'earphone', 'airpod', 'earbud', 'fone bluetooth'],
   audio_caixas: ['caixa de som', 'soundbar', 'alexa', 'echo dot', 'alto falante'],
@@ -1120,7 +1134,7 @@ function extractCoreNouns(title) {
   return norm.split(/\s+/).filter(w => w.length >= 4 && !stopWords.has(w));
 }
 
-function isProductMonotonous(product, recentCount = 7, windowHours = 8) {
+function isProductMonotonous(product, recentCount = 8, windowHours = 10) {
   if (!product || !product.title) return { monotonous: false };
   if (!postedRecords || postedRecords.length === 0) return { monotonous: false };
 
@@ -1149,7 +1163,12 @@ function isProductMonotonous(product, recentCount = 7, windowHours = 8) {
     const pastNouns = extractCoreNouns(past.title);
     for (const noun of currentNouns) {
       if (pastNouns.includes(noun)) {
-        const highImpactWords = ['parafusadeira', 'furadeira', 'creatina', 'whey', 'fone', 'tenis', 'batedeira', 'liquidificador', 'toalha', 'mochila', 'smartwatch', 'ventilador', 'inversor', 'sanduicheira'];
+        const highImpactWords = [
+          'parafusadeira', 'furadeira', 'esmerilhadeira', 'martelete',
+          'creatina', 'whey', 'fone', 'tenis', 'batedeira',
+          'liquidificador', 'toalha', 'mochila', 'smartwatch',
+          'ventilador', 'inversor', 'sanduicheira'
+        ];
         if (highImpactWords.includes(noun)) {
           return {
             monotonous: true,
@@ -1160,8 +1179,8 @@ function isProductMonotonous(product, recentCount = 7, windowHours = 8) {
     }
   }
 
-  // 2. Trava de tempo extra para produtos de altíssima saturação (Parafusadeiras, Creatinas)
-  if (currentFamily && ['ferramentas_perfuracao', 'suplementos'].includes(currentFamily.family)) {
+  // 2. Trava de tempo extra para produtos de altíssima saturação (Ferramentas em geral, Suplementos)
+  if (currentFamily && ['ferramentas_geral', 'suplementos'].includes(currentFamily.family)) {
     for (let i = postedRecords.length - 1; i >= 0; i--) {
       const past = postedRecords[i];
       if (past.postedAt && (now - past.postedAt > maxAgeMs)) break;
@@ -3273,11 +3292,13 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
       }
     }
 
-    // Como última opção de segurança, busca qualquer oferta geral inédita de 72h
+    // Como última opção de segurança, busca qualquer oferta geral inédita de 72h e não monótona
     for (const d of geralDeals) {
       if (!d || !hasValidImageUrl(d.img)) continue;
       if (!d.oldPrice || d.oldPrice <= d.price) continue;
       if (!isProductAlreadyPosted(d, 72)) {
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         return d;
       }
     }
@@ -3518,7 +3539,12 @@ app.get('/api/categories', (req, res) => {
 
 app.get('/api/mine', async (req, res) => {
   const categoryId = req.query.category || 'ofertas';
+  const isForce = req.query.force === 'true';
   const categoryObj = CATEGORIES.find(c => c.id === categoryId) || CATEGORIES[0];
+
+  if (isForce) {
+    cache.delete(categoryObj.url);
+  }
 
   try {
     let products = [];

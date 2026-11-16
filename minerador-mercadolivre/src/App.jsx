@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
   Zap,
@@ -26,7 +26,9 @@ import {
   HelpCircle,
   Moon,
   Sun,
-  ShieldCheck
+  ShieldCheck,
+  Smartphone,
+  AlertTriangle
 } from 'lucide-react';
 
 const CATEGORIES = [
@@ -61,12 +63,26 @@ export default function App() {
 
   // Estado da Automação WhatsApp
   const [waStatus, setWaStatus] = useState('disconnected');
+  const [waError, setWaError] = useState(null);
   const [qrCode, setQrCode] = useState(null);
+  const [pairingCode, setPairingCode] = useState(null);
+  const [connectMethod, setConnectMethod] = useState('qr');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
   const [isAutoPosting, setIsAutoPosting] = useState(false);
   const [groups, setGroups] = useState([]);
-  const [selectedGroup, setSelectedGroup] = useState('');
-  const [manualGroupName, setManualGroupName] = useState('');
+  const DEFAULT_GROUP_ID = '120363410039530708@g.us';
+  const DEFAULT_GROUP_NAME = 'GARIMPO DE OFERTAS ML';
+
+  const [selectedGroup, setSelectedGroup] = useState(DEFAULT_GROUP_ID);
+  const [manualGroupName, setManualGroupName] = useState(DEFAULT_GROUP_NAME);
   const [loadingGroups, setLoadingGroups] = useState(false);
+  const groupsRef = useRef([]);
+  const selectedGroupRef = useRef(DEFAULT_GROUP_ID);
+  const manualGroupNameRef = useRef(DEFAULT_GROUP_NAME);
+  const loadingGroupsRef = useRef(false);
+  const configLoadedRef = useRef(false);
+
   const [delaysInput, setDelaysInput] = useState('3, 5, 7, 9, 12, 15, 25');
   const [minAutoDiscount, setMinAutoDiscount] = useState(25);
   const [nextPostTimestamp, setNextPostTimestamp] = useState(null);
@@ -89,6 +105,29 @@ export default function App() {
     localStorage.setItem('ml_affiliate_tag', val);
   };
 
+  const updateTargetGroup = async (groupId, groupName) => {
+    setSelectedGroup(groupId);
+    selectedGroupRef.current = groupId;
+    setManualGroupName(groupName);
+    manualGroupNameRef.current = groupName;
+    try {
+      await fetch('/api/whatsapp/autopost/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetGroupId: groupId,
+          targetGroupName: groupName
+        })
+      });
+      setGroupFeedback({
+        type: 'success',
+        text: `✅ Grupo "${groupName}" selecionado e salvo! ${isAutoPosting ? 'O robô enviará os próximos disparos para cá.' : ''}`
+      });
+    } catch (e) {
+      console.warn('Erro ao salvar grupo:', e);
+    }
+  };
+
   const handleFindGroup = async () => {
     const query = manualGroupName.trim();
     if (!query) {
@@ -99,20 +138,20 @@ export default function App() {
     setSearchingGroup(true);
     setGroupFeedback(null);
     try {
-      const res = await fetch('http://localhost:3001/api/whatsapp/find-group', {
+      const res = await fetch('/api/whatsapp/find-group', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query })
       });
       const data = await res.json();
       if (data.success && data.group) {
-        setSelectedGroup(data.group.id);
-        setManualGroupName(data.group.name);
         setGroups(prev => {
-          if (prev.some(g => g.id === data.group.id)) return prev;
-          return [data.group, ...prev];
+          const exists = prev.some(g => g.id === data.group.id);
+          const next = exists ? prev : [data.group, ...prev];
+          groupsRef.current = next;
+          return next;
         });
-        setGroupFeedback({ type: 'success', text: `✅ Grupo "${data.group.name}" localizado e selecionado com sucesso!` });
+        await updateTargetGroup(data.group.id, data.group.name);
       } else {
         setGroupFeedback({ type: 'error', text: data.error || 'Grupo não encontrado.' });
       }
@@ -123,10 +162,11 @@ export default function App() {
     }
   };
 
-  const fetchProducts = async (catId) => {
+  const fetchProducts = async (catId, force = false) => {
     setLoading(true);
     try {
-      const res = await fetch(`http://localhost:3001/api/mine?category=${catId}`);
+      const url = `/api/mine?category=${catId}${force ? `&force=true&_t=${Date.now()}` : ''}`;
+      const res = await fetch(url);
       const data = await res.json();
       if (data.success) {
         setProducts(data.products || []);
@@ -140,10 +180,12 @@ export default function App() {
 
   const checkWaStatus = async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/whatsapp/status');
+      const res = await fetch('/api/whatsapp/status');
       const data = await res.json();
       setWaStatus(data.status);
       setQrCode(data.qrCode);
+      setPairingCode(data.pairingCode || null);
+      setWaError(data.lastError || null);
       setIsAutoPosting(data.isAutoPosting);
       setNextPostTimestamp(data.nextPostTimestamp);
       setPostLogs(data.logs || []);
@@ -152,20 +194,43 @@ export default function App() {
         setNextWakeFormatted(data.nextWakeFormatted);
       }
 
-      if (data.autoPostConfig?.operatingHours) {
-        if (data.autoPostConfig.operatingHours.enabled !== undefined) {
-          setNightPauseEnabled(data.autoPostConfig.operatingHours.enabled);
+      if (data.autoPostConfig) {
+        if (!configLoadedRef.current) {
+          configLoadedRef.current = true;
+          if (data.autoPostConfig.targetGroupId) {
+            setSelectedGroup(data.autoPostConfig.targetGroupId);
+            selectedGroupRef.current = data.autoPostConfig.targetGroupId;
+          }
+          if (data.autoPostConfig.targetGroupName) {
+            setManualGroupName(data.autoPostConfig.targetGroupName);
+            manualGroupNameRef.current = data.autoPostConfig.targetGroupName;
+          }
+          if (data.autoPostConfig.delays && Array.isArray(data.autoPostConfig.delays)) {
+            setDelaysInput(data.autoPostConfig.delays.join(', '));
+          }
+          if (data.autoPostConfig.copyStyle) {
+            setCopyStyle(data.autoPostConfig.copyStyle);
+          }
+          if (data.autoPostConfig.minDiscount) {
+            setMinAutoDiscount(data.autoPostConfig.minDiscount);
+          }
         }
-        if (data.autoPostConfig.operatingHours.start) {
-          setNightStart(data.autoPostConfig.operatingHours.start);
-        }
-        if (data.autoPostConfig.operatingHours.end) {
-          setNightEnd(data.autoPostConfig.operatingHours.end);
+
+        if (data.autoPostConfig.operatingHours) {
+          if (data.autoPostConfig.operatingHours.enabled !== undefined) {
+            setNightPauseEnabled(data.autoPostConfig.operatingHours.enabled);
+          }
+          if (data.autoPostConfig.operatingHours.start) {
+            setNightStart(data.autoPostConfig.operatingHours.start);
+          }
+          if (data.autoPostConfig.operatingHours.end) {
+            setNightEnd(data.autoPostConfig.operatingHours.end);
+          }
         }
       }
 
-      if (data.status === 'ready' && groups.length === 0 && !loadingGroups) {
-        fetchGroups();
+      if (data.status === 'ready' && groupsRef.current.length === 0 && !loadingGroupsRef.current) {
+        fetchGroups(false);
       }
     } catch (err) {
       // Servidor iniciando
@@ -174,7 +239,7 @@ export default function App() {
 
   const updateOperatingHoursConfig = async (enabled, start, end) => {
     try {
-      await fetch('http://localhost:3001/api/whatsapp/autopost/config', {
+      await fetch('/api/whatsapp/autopost/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -184,28 +249,75 @@ export default function App() {
     } catch (e) {}
   };
 
-  const fetchGroups = async () => {
+  const fetchGroups = async (force = false) => {
+    if (loadingGroupsRef.current && !force) return;
+    loadingGroupsRef.current = true;
     setLoadingGroups(true);
     try {
-      const res = await fetch('http://localhost:3001/api/whatsapp/groups');
+      const res = await fetch(`/api/whatsapp/groups${force ? '?force=true' : ''}`);
       const data = await res.json();
-      if (data.success && data.groups) {
+      if (data.success && data.groups && data.groups.length > 0) {
         setGroups(data.groups);
-        if (data.groups.length > 0 && !selectedGroup) {
-          setSelectedGroup(data.groups[0].id);
+        groupsRef.current = data.groups;
+
+        // Prioriza o grupo padrão GARIMPO DE OFERTAS ML
+        const defaultMatched = data.groups.find(g => g.id === DEFAULT_GROUP_ID || (g.name && g.name.includes('GARIMPO')));
+        if (!selectedGroupRef.current) {
+          const target = defaultMatched || data.groups[0];
+          setSelectedGroup(target.id);
+          selectedGroupRef.current = target.id;
+          setManualGroupName(target.name);
+          manualGroupNameRef.current = target.name;
+        } else {
+          // Se o selecionado atual for o grupo padrão, garante que está com o id exato
+          if (selectedGroupRef.current === DEFAULT_GROUP_ID && defaultMatched) {
+            setSelectedGroup(defaultMatched.id);
+            setManualGroupName(defaultMatched.name);
+            manualGroupNameRef.current = defaultMatched.name;
+          } else {
+            const found = data.groups.find(g => g.id === selectedGroupRef.current);
+            if (found && !manualGroupNameRef.current) {
+              setManualGroupName(found.name);
+              manualGroupNameRef.current = found.name;
+            }
+          }
         }
       }
     } catch (err) {
       console.warn('Erro ao buscar grupos:', err);
     } finally {
       setLoadingGroups(false);
+      loadingGroupsRef.current = false;
     }
   };
 
-  const connectWhatsApp = async () => {
+  const connectWhatsApp = async (phone = null) => {
     try {
       setWaStatus('authenticating');
-      await fetch('http://localhost:3001/api/whatsapp/connect', { method: 'POST' });
+      setPairingCode(null);
+      setWaError(null);
+      await fetch('/api/whatsapp/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: phone || null })
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const resetWhatsApp = async () => {
+    if (!confirm('Deseja reiniciar a sessão do WhatsApp e gerar um novo QR Code do zero?')) return;
+    try {
+      setWaStatus('authenticating');
+      setQrCode(null);
+      setPairingCode(null);
+      setWaError(null);
+      await fetch('/api/whatsapp/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceClean: true })
+      });
     } catch (err) {
       console.error(err);
     }
@@ -224,7 +336,7 @@ export default function App() {
     setTestSending(true);
     setTestFeedback(null);
     try {
-      const res = await fetch('http://localhost:3001/api/whatsapp/send-test', {
+      const res = await fetch('/api/whatsapp/send-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -264,7 +376,7 @@ export default function App() {
     const grp = groups.find(g => g.id === targetId);
 
     try {
-      const res = await fetch('http://localhost:3001/api/whatsapp/autopost/start', {
+      const res = await fetch('/api/whatsapp/autopost/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -300,7 +412,7 @@ export default function App() {
 
   const stopAutoPoster = async () => {
     try {
-      await fetch('http://localhost:3001/api/whatsapp/autopost/stop', { method: 'POST' });
+      await fetch('/api/whatsapp/autopost/stop', { method: 'POST' });
       setIsAutoPosting(false);
       setNextPostTimestamp(null);
     } catch (err) {
@@ -362,23 +474,55 @@ export default function App() {
     return `${clean}${separator}matt_tool=${encodeURIComponent(tag)}`;
   };
 
+  const parseCouponString = (couponStr) => {
+    if (!couponStr || typeof couponStr !== 'string') return null;
+    const clean = couponStr.trim();
+    if (!clean) return null;
+
+    if (/^[A-Z0-9_-]{3,15}$/i.test(clean) && !/^(de|com|no|off|\d+)$/i.test(clean)) {
+      return clean.toUpperCase();
+    }
+
+    const codeMatch = clean.match(/cupom(?:\s*:\s*|\s+de\s+|\s+)([A-Z0-9_-]{3,15})/i);
+    if (codeMatch && !/^(de|com|no|off|\d+%)$/i.test(codeMatch[1])) {
+      return codeMatch[1].toUpperCase();
+    }
+
+    const pctMatch = clean.match(/\b([1-5]?\d)%\s*OFF/i);
+    if (pctMatch) {
+      const pct = parseInt(pctMatch[1], 10);
+      if (pct >= 5 && pct <= 50) return `${pct}% OFF`;
+    }
+
+    const valMatch = clean.match(/R\$\s*(\d{1,3}(?:,\d{2})?)\s*OFF/i);
+    if (valMatch) {
+      return `R$ ${valMatch[1]} OFF`;
+    }
+
+    return null;
+  };
+
   const generateWhatsAppCopy = (product, style = copyStyle) => {
     const link = getAffiliateLink(product.link);
     const shortTitle = product.title.length > 70 ? product.title.substring(0, 67) + '...' : product.title;
     const oldPriceStr = product.oldPriceFormatted ? `~${product.oldPriceFormatted}~` : `~R$ ${(product.price * 1.35).toFixed(2).replace('.', ',')}~`;
     const discountStr = product.discount || 'SUPER OFERTA';
-    const frete = product.isFreeShipping ? '📦 *Frete Grátis*' : '🚚 *Envio Rápido pelo Mercado Livre*';
-    const seloFull = product.isFull ? '⚡ *Entrega FULL*' : '';
+    const frete = (product.isFreeShipping || product.price >= 79) ? '📦 *Frete Grátis*' : '🚚 *Envio Rápido pelo Mercado Livre*';
+    const seloFull = product.isFull ? ' ⚡ *Envio FULL*' : '';
+
+    // Só adiciona caso tenha o nome do cupom em baixo
+    const cleanCoupon = parseCouponString(product.coupon);
+    const couponLine = cleanCoupon ? `\n🎟️ Cupom: *${cleanCoupon}*` : '';
 
     if (style === 'achadinho') {
-      return `✨ *ACHADINHO DO MERCADO LIVRE!* ✨\n\n😍 *${shortTitle}*\n⭐ Avaliação: ${product.rating || '4.8'}★ ${product.salesCount ? `(${product.salesCount})` : ''}\n\n❌ De: ${oldPriceStr}\n✅ Por apenas: *${product.priceFormatted}* (${discountStr}!)\n${frete} ${seloFull}\n\n👇 *Compre antes que acabe o estoque:*\n🔗 ${link}\n\n⚠️ _Valor promocional sujeito a alteração rápida!_`;
+      return `✨ *ACHADINHO DO MERCADO LIVRE!* ✨\n\n😍 *${shortTitle}*\n⭐ Avaliação: ${product.rating || '4.8'}★ ${product.salesCount ? `(${product.salesCount})` : ''}\n\n❌ De: ${oldPriceStr}\n✅ Por apenas: *${product.priceFormatted}* (${discountStr}!)\n${frete}${seloFull}\n\n👇 *Compre antes que acabe o estoque:*\n🔗 ${link}${couponLine}\n\n⚠️ _Valor promocional sujeito a alteração rápida!_`;
     }
 
     if (style === 'direto') {
-      return `🎯 *${discountStr} NO MERCADO LIVRE!* 🎯\n\n🔥 *${shortTitle}*\n\n💰 De: ${oldPriceStr} por *${product.priceFormatted}*\n${frete} ${seloFull}\n\n👉 *Link oficial da promoção:*\n🔗 ${link}`;
+      return `🎯 *${discountStr} NO MERCADO LIVRE!* 🎯\n\n🔥 *${shortTitle}*\n\n💰 De: ${oldPriceStr} por *${product.priceFormatted}*\n${frete}${seloFull}\n\n👉 *Link oficial da promoção:*\n🔗 ${link}${couponLine}`;
     }
 
-    return `🚨 *OFERTA RELÂMPAGO NO MERCADO LIVRE!* 🚨\n\n🔥 *${shortTitle}*\n⭐ ${product.salesCount ? `*${product.salesCount}* • ` : ''}Top Avaliado (${product.rating || '4.8'}★)\n\n❌ De: ${oldPriceStr}\n✅ Por apenas: *${product.priceFormatted}* (*${discountStr}*!)\n${frete} ${seloFull}\n\n👇 *Aproveite a promoção aqui:*\n🔗 ${link}\n\n⚠️ _Estoque limitado, corre antes que o preço suba!_`;
+    return `🚨 *OFERTA RELÂMPAGO NO MERCADO LIVRE!* 🚨\n\n🔥 *${shortTitle}*\n⭐ ${product.salesCount ? `*${product.salesCount}* • ` : ''}Top Avaliado (${product.rating || '4.8'}★)\n\n❌ De: ${oldPriceStr}\n✅ Por apenas: *${product.priceFormatted}* (*${discountStr}*!)\n${frete}${seloFull}\n\n👇 *Aproveite a promoção aqui:*\n🔗 ${link}${couponLine}\n\n⚠️ _Estoque limitado, corre antes que o preço suba!_`;
   };
 
   const copyToClipboard = (product) => {
@@ -554,10 +698,11 @@ export default function App() {
 
               <button
                 className="filter-toggle-btn"
-                onClick={() => fetchProducts(selectedCategory)}
+                onClick={() => fetchProducts(selectedCategory, true)}
                 title="Recarregar ofertas do Mercado Livre agora"
+                disabled={loading}
               >
-                <RefreshCw size={16} /> Atualizar Ofertas
+                <RefreshCw size={16} className={loading ? 'spin' : ''} /> {loading ? 'Atualizando...' : 'Atualizar Ofertas'}
               </button>
             </div>
 
@@ -740,6 +885,10 @@ export default function App() {
                   <div style={{ background: 'rgba(16, 185, 129, 0.15)', border: '1px solid #10b981', color: '#10b981', padding: '8px 16px', borderRadius: 20, fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span className="pulse-dot"></span> WhatsApp Conectado & Pronto
                   </div>
+                ) : waStatus === 'code_ready' ? (
+                  <div style={{ background: 'rgba(37, 211, 102, 0.15)', border: '1px solid #25D366', color: '#25D366', padding: '8px 16px', borderRadius: 20, fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Smartphone size={16} /> Digite o Código no Celular
+                  </div>
                 ) : waStatus === 'qr_ready' ? (
                   <div style={{ background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', color: '#f59e0b', padding: '8px 16px', borderRadius: 20, fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
                     <QrCode size={16} /> Escaneie o QR Code Abaixo
@@ -750,44 +899,224 @@ export default function App() {
                     <span>Conectando e sincronizando...</span>
                   </div>
                 ) : (
-                  <button
-                    onClick={connectWhatsApp}
-                    style={{
-                      background: '#25D366',
-                      color: '#fff',
-                      fontWeight: 800,
-                      fontSize: 13,
-                      padding: '10px 18px',
-                      borderRadius: 8,
-                      border: 'none',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      boxShadow: '0 4px 14px rgba(37, 211, 102, 0.3)'
-                    }}
-                  >
-                    <QrCode size={18} /> Conectar WhatsApp (Gerar QR Code)
-                  </button>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      onClick={() => { setConnectMethod('qr'); connectWhatsApp(null); }}
+                      style={{
+                        background: '#25D366',
+                        color: '#fff',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        padding: '10px 16px',
+                        borderRadius: 8,
+                        border: 'none',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6
+                      }}
+                    >
+                      <QrCode size={16} /> Gerar QR Code
+                    </button>
+                    <button
+                      onClick={() => setConnectMethod('phone')}
+                      style={{
+                        background: '#1f2937',
+                        color: '#60a5fa',
+                        fontWeight: 700,
+                        fontSize: 13,
+                        padding: '10px 16px',
+                        borderRadius: 8,
+                        border: '1px solid #374151',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6
+                      }}
+                    >
+                      <Smartphone size={16} /> Conectar com Número
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
 
-            {waStatus === 'qr_ready' && qrCode && (
-              <div style={{ marginTop: 24, background: '#0c1317', border: '1px solid #25D366', borderRadius: 12, padding: 24, display: 'flex', alignItems: 'center', gap: 30, flexWrap: 'wrap' }}>
-                <img src={qrCode} alt="WhatsApp QR Code" style={{ width: 220, height: 220, borderRadius: 8, background: '#fff', padding: 8 }} />
-                <div>
-                  <h3 style={{ fontSize: 18, color: '#25D366', fontWeight: 800, marginBottom: 8 }}>Escaneie com seu celular:</h3>
-                  <ol style={{ color: '#e5e7eb', fontSize: 14, lineHeight: 1.8, paddingLeft: 20 }}>
-                    <li>Abra o <strong>WhatsApp</strong> no seu celular</li>
-                    <li>Toque em <strong>Mais opções (três pontinhos)</strong> ou <strong>Configurações</strong></li>
-                    <li>Selecione <strong>Aparelhos conectados</strong> e depois <strong>Conectar um aparelho</strong></li>
-                    <li>Aponte a câmera para o QR Code ao lado</li>
-                  </ol>
-                  <p style={{ color: '#9ca3af', fontSize: 12, marginTop: 12 }}>
-                    *(A sessão fica salva no seu computador, você só precisa escanear uma vez).*
-                  </p>
+            {waStatus !== 'ready' && (
+              <div style={{ marginTop: 20, background: '#0c1317', border: '1px solid #1f2937', borderRadius: 12, padding: 20 }}>
+                {waError && (
+                  <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: 8, padding: '12px 16px', marginBottom: 16, color: '#fca5a5', fontSize: 13, display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <AlertTriangle size={18} style={{ flexShrink: 0, color: '#ef4444' }} />
+                    <span style={{ flex: 1, lineHeight: 1.5 }}>{waError}</span>
+                  </div>
+                )}
+
+                {/* Abas de Escolha: QR Code ou Telefone */}
+                <div style={{ display: 'flex', gap: 10, borderBottom: '1px solid #1f2937', paddingBottom: 14, marginBottom: 18, justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    <button
+                      onClick={() => { setConnectMethod('qr'); if (waStatus !== 'qr_ready') connectWhatsApp(null); }}
+                      style={{
+                        background: connectMethod === 'qr' ? 'rgba(37, 211, 102, 0.15)' : 'transparent',
+                        color: connectMethod === 'qr' ? '#25D366' : '#9ca3af',
+                        border: connectMethod === 'qr' ? '1px solid #25D366' : '1px solid transparent',
+                        padding: '8px 16px',
+                        borderRadius: 8,
+                        fontWeight: 700,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8
+                      }}
+                    >
+                      <QrCode size={16} /> 1. Conectar com QR Code (Câmera)
+                    </button>
+                    <button
+                      onClick={() => setConnectMethod('phone')}
+                      style={{
+                        background: connectMethod === 'phone' ? 'rgba(96, 165, 250, 0.15)' : 'transparent',
+                        color: connectMethod === 'phone' ? '#60a5fa' : '#9ca3af',
+                        border: connectMethod === 'phone' ? '1px solid #60a5fa' : '1px solid transparent',
+                        padding: '8px 16px',
+                        borderRadius: 8,
+                        fontWeight: 700,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8
+                      }}
+                    >
+                      <Smartphone size={16} /> 2. Conectar com Número (Código 8 Dígitos)
+                    </button>
+                  </div>
+                  <button
+                    onClick={resetWhatsApp}
+                    style={{
+                      background: 'transparent',
+                      color: '#9ca3af',
+                      border: '1px solid #374151',
+                      padding: '6px 12px',
+                      borderRadius: 6,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6
+                    }}
+                  >
+                    <RefreshCw size={12} /> Limpar Cache / Reiniciar
+                  </button>
                 </div>
+
+                {/* MÉTODO 1: QR CODE */}
+                {connectMethod === 'qr' && (
+                  <div>
+                    {qrCode ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 24, flexWrap: 'wrap' }}>
+                        <img src={qrCode} alt="WhatsApp QR Code" style={{ width: 220, height: 220, borderRadius: 8, background: '#fff', padding: 8 }} />
+                        <div style={{ flex: 1, minWidth: 260 }}>
+                          <h4 style={{ fontSize: 16, color: '#25D366', fontWeight: 800, marginBottom: 8 }}>Escaneie com a câmera do WhatsApp:</h4>
+                          <ol style={{ color: '#e5e7eb', fontSize: 13, lineHeight: 1.8, paddingLeft: 20, margin: 0 }}>
+                            <li>Abra o <strong>WhatsApp</strong> no celular</li>
+                            <li>Toque em <strong>Mais opções (três pontinhos)</strong> ou <strong>Configurações</strong></li>
+                            <li>Selecione <strong>Aparelhos conectados</strong> &gt; <strong>Conectar um aparelho</strong></li>
+                            <li>Aponte a câmera para o QR Code ao lado</li>
+                          </ol>
+                          <button
+                            onClick={() => connectWhatsApp(null)}
+                            style={{ marginTop: 14, background: '#1f2937', color: '#e5e7eb', border: '1px solid #374151', padding: '6px 12px', borderRadius: 6, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}
+                          >
+                            <RefreshCw size={12} /> Gerar Novo QR Code
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '24px 0' }}>
+                        <p style={{ color: '#9ca3af', fontSize: 14, marginBottom: 12 }}>Clique no botão abaixo para gerar o QR Code de conexão:</p>
+                        <button
+                          onClick={() => connectWhatsApp(null)}
+                          style={{ background: '#25D366', color: '#fff', border: 'none', padding: '10px 20px', borderRadius: 8, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8 }}
+                        >
+                          <QrCode size={16} /> Gerar QR Code Agora
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* MÉTODO 2: PAIRING CODE POR NÚMERO */}
+                {connectMethod === 'phone' && (
+                  <div>
+                    {pairingCode ? (
+                      <div style={{ background: '#111827', border: '1px solid #25D366', borderRadius: 10, padding: 20, textAlign: 'center' }}>
+                        <p style={{ color: '#9ca3af', fontSize: 13, marginBottom: 8 }}>Código gerado com sucesso! Digite no seu celular:</p>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, margin: '14px 0' }}>
+                          <span style={{ fontSize: 32, fontWeight: 900, letterSpacing: '4px', color: '#25D366', background: '#030712', padding: '10px 24px', borderRadius: 10, border: '2px dashed #25D366', fontFamily: 'monospace' }}>
+                            {pairingCode}
+                          </span>
+                          <button
+                            onClick={() => {
+                              navigator.clipboard.writeText(pairingCode.replace(/[^A-Za-z0-9]/g, '') || pairingCode);
+                              setCopiedCode(true);
+                              setTimeout(() => setCopiedCode(false), 3000);
+                            }}
+                            style={{ background: copiedCode ? '#10b981' : '#374151', color: '#fff', border: 'none', padding: '12px 18px', borderRadius: 8, cursor: 'pointer', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}
+                          >
+                            {copiedCode ? <Check size={16} /> : <Copy size={16} />}
+                            {copiedCode ? 'Copiado!' : 'Copiar'}
+                          </button>
+                        </div>
+                        <div style={{ textAlign: 'left', background: '#1f2937', borderRadius: 8, padding: 14, marginTop: 14, color: '#e5e7eb', fontSize: 13, lineHeight: 1.8 }}>
+                          <strong>Como ativar no celular:</strong>
+                          <ol style={{ paddingLeft: 20, margin: '6px 0 0 0' }}>
+                            <li>Abra o <strong>WhatsApp</strong> no seu celular</li>
+                            <li>Toque em <strong>Aparelhos conectados</strong> &gt; <strong>Conectar um aparelho</strong></li>
+                            <li>Na parte inferior da tela, toque em <strong>"Conectar com número de telefone"</strong></li>
+                            <li>Digite o código de 8 dígitos acima. A conexão será iniciada imediatamente!</li>
+                          </ol>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ maxWidth: 440 }}>
+                        <p style={{ color: '#e5e7eb', fontSize: 14, marginBottom: 12, fontWeight: 600 }}>
+                          Digite seu número do WhatsApp com DDD:
+                        </p>
+                        <div style={{ display: 'flex', gap: 10 }}>
+                          <input
+                            type="text"
+                            placeholder="Ex: 11999998888 ou 5511999998888"
+                            value={phoneInput}
+                            onChange={(e) => setPhoneInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && phoneInput.trim()) {
+                                connectWhatsApp(phoneInput.trim());
+                              }
+                            }}
+                            style={{ flex: 1, background: '#111827', border: '1px solid #374151', borderRadius: 8, padding: '10px 14px', color: '#fff', fontSize: 14, outline: 'none' }}
+                          />
+                          <button
+                            onClick={() => {
+                              if (!phoneInput.trim()) {
+                                alert('Digite seu número com DDD (ex: 11999998888)!');
+                                return;
+                              }
+                              connectWhatsApp(phoneInput.trim());
+                            }}
+                            disabled={waStatus === 'authenticating'}
+                            style={{ background: '#25D366', color: '#fff', border: 'none', padding: '10px 18px', borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}
+                          >
+                            <Smartphone size={16} />
+                            {waStatus === 'authenticating' ? 'Gerando Código...' : 'Gerar Código'}
+                          </button>
+                        </div>
+                        <p style={{ color: '#9ca3af', fontSize: 12, marginTop: 8 }}>
+                          💡 O robô solicitará à Meta um código oficial de 8 dígitos que você digita no seu celular.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -802,7 +1131,7 @@ export default function App() {
                 </h3>
                 {waStatus === 'ready' && (
                   <button
-                    onClick={fetchGroups}
+                    onClick={() => fetchGroups(true)}
                     disabled={loadingGroups}
                     style={{ background: 'transparent', border: '1px solid #374151', color: '#9ca3af', fontSize: 11, padding: '4px 8px', borderRadius: 4, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}
                   >
@@ -819,20 +1148,38 @@ export default function App() {
                     1. Selecione o grupo detectado {groups.length > 0 ? `(${groups.length} grupos encontrados)` : ''}:
                   </label>
                   {groups.length > 0 ? (
-                    <select
-                      value={selectedGroup}
-                      onChange={(e) => {
-                        setSelectedGroup(e.target.value);
-                        const found = groups.find(g => g.id === e.target.value);
-                        if (found) setManualGroupName(found.name);
-                      }}
-                      style={{ width: '100%', background: '#1f2937', border: '1px solid #374151', color: '#fff', borderRadius: 8, padding: '10px 12px', fontWeight: 700, fontSize: 13, outline: 'none' }}
-                    >
-                      <option value="">-- Selecione o grupo ({groups.length} disponíveis) --</option>
-                      {groups.map(g => (
-                        <option key={g.id} value={g.id}>{g.name}</option>
-                      ))}
-                    </select>
+                    <>
+                      <select
+                        value={selectedGroup}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const found = groups.find(g => g.id === val);
+                          const name = found ? found.name : '';
+                          updateTargetGroup(val, name);
+                        }}
+                        style={{ width: '100%', background: '#1f2937', border: '1px solid #374151', color: '#fff', borderRadius: 8, padding: '10px 12px', fontWeight: 700, fontSize: 13, outline: 'none' }}
+                      >
+                        <option value="">-- Selecione o grupo ({groups.length} disponíveis) --</option>
+                        {groups.map(g => (
+                          <option key={g.id} value={g.id}>
+                            {g.id === DEFAULT_GROUP_ID || (g.name && g.name.includes('GARIMPO')) ? `⭐ ${g.name} (GRUPO OFICIAL PRINCIPAL)` : g.name}
+                          </option>
+                        ))}
+                      </select>
+                      {manualGroupName && (
+                        <div style={{ marginTop: 8, padding: '8px 12px', background: manualGroupName.includes('GARIMPO') ? 'rgba(16, 185, 129, 0.12)' : 'rgba(59, 130, 246, 0.1)', border: manualGroupName.includes('GARIMPO') ? '1px solid #10b981' : '1px solid #3b82f6', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                          <span style={{ color: manualGroupName.includes('GARIMPO') ? '#6ee7b7' : '#93c5fd' }}>
+                            {manualGroupName.includes('GARIMPO') ? '⭐ Grupo Oficial Fixo: ' : '🎯 Grupo Ativo: '}
+                            <strong style={{ color: '#fff' }}>{manualGroupName}</strong>
+                          </span>
+                          {isAutoPosting && (
+                            <span style={{ color: '#10b981', fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <span className="pulse-dot" style={{ width: 6, height: 6 }}></span> Disparando aqui
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div style={{ color: loadingGroups ? '#ffe600' : '#9ca3af', fontSize: 12, background: '#1f2937', padding: '12px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
                       {loadingGroups ? (
