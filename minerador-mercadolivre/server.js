@@ -1071,6 +1071,114 @@ function recordProductPosted(product) {
   console.log(`🛡️ [Anti-Repetição 72h] Gravado na memória: "${product.title}" (${sig.ids.join(', ') || 'Sem ID'}) - Total protegido: ${totalMemorized}`);
 }
 
+// ==========================================================
+// SISTEMA ANTI-MONOTONIA E DIVERSIFICAÇÃO DE OFERTAS
+// Impede disparos repetitivos do mesmo tipo de produto no grupo
+// (ex: várias parafusadeiras, várias creatinas ou fones seguidos)
+// ==========================================================
+const PRODUCT_FAMILIES = {
+  ferramentas_perfuracao: ['parafusadeira', 'furadeira', 'martelete', 'chave de impacto'],
+  suplementos: ['creatina', 'whey', 'hipercalorico', 'pre treino', 'bcaa', 'albumina'],
+  audio_pessoal: ['fone de ouvido', 'headset', 'headphone', 'earphone', 'airpod', 'earbud', 'fone bluetooth'],
+  audio_caixas: ['caixa de som', 'soundbar', 'alexa', 'echo dot', 'alto falante'],
+  calcados: ['tenis', 'sapato', 'sandalia', 'chinelo', 'chuteira', 'bota'],
+  cozinha_eletro: ['air fryer', 'fritadeira', 'liquidificador', 'batedeira', 'sanduicheira', 'grill', 'cafeteira', 'microondas'],
+  climatizacao: ['ar condicionado', 'ventilador', 'climatizador', 'umidificador'],
+  limpeza_automotiva: ['snow foam', 'lavadora alta pressao', 'aspirador', 'polidor'],
+  utilidades_cama_banho: ['jogo de toalhas', 'toalha de banho', 'jogo de lencol', 'edredom', 'travesseiro'],
+  panelas_cozinha: ['jogo de panelas', 'panela de pressao', 'frigideira', 'cacarola'],
+  vestuario: ['camiseta', 'camisa', 'bermuda', 'short', 'cueca', 'calca jeans'],
+  mochilas_malas: ['mochila', 'mala de viagem', 'bolsa termica'],
+  relogios_smart: ['smartwatch', 'relogio inteligente', 'relogio digital'],
+  pilhas_energia: ['pilha', 'pilhas alcalinas', 'carregador de pilha', 'inversor veicular'],
+  seguranca: ['camera de seguranca', 'camera ip', 'camera wifi']
+};
+
+function normalizeTextForFamily(text) {
+  if (!text) return '';
+  return String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ');
+}
+
+function detectProductFamily(title) {
+  if (!title) return null;
+  const norm = normalizeTextForFamily(title);
+  for (const [family, keywords] of Object.entries(PRODUCT_FAMILIES)) {
+    for (const kw of keywords) {
+      const kwNorm = normalizeTextForFamily(kw);
+      if (norm.includes(kwNorm)) {
+        return { family, matchedKeyword: kw };
+      }
+    }
+  }
+  return null;
+}
+
+function extractCoreNouns(title) {
+  if (!title) return [];
+  const norm = normalizeTextForFamily(title);
+  const stopWords = new Set(['kit', 'com', 'para', 'sem', 'fio', 'bateria', 'baterias', 'profissional', 'original', 'unissex', 'masculino', 'feminino', 'preto', 'azul', 'amarelo', 'cinza', 'branco', '127v', '220v', 'bivolt', 'pro', 'plus', 'max', 'novo', 'nova']);
+  return norm.split(/\s+/).filter(w => w.length >= 4 && !stopWords.has(w));
+}
+
+function isProductMonotonous(product, recentCount = 7, windowHours = 8) {
+  if (!product || !product.title) return { monotonous: false };
+  if (!postedRecords || postedRecords.length === 0) return { monotonous: false };
+
+  const currentFamily = detectProductFamily(product.title);
+  const currentNouns = extractCoreNouns(product.title);
+  const now = Date.now();
+  const maxAgeMs = windowHours * 60 * 60 * 1000;
+
+  // 1. Janela de sequência curta: analisa os últimos recentCount envios
+  const recentPosts = postedRecords.slice(-recentCount);
+  for (const past of recentPosts) {
+    if (!past || !past.title) continue;
+
+    // A) Se for da mesma família de produtos
+    if (currentFamily) {
+      const pastFamily = detectProductFamily(past.title);
+      if (pastFamily && pastFamily.family === currentFamily.family) {
+        return {
+          monotonous: true,
+          reason: `família "${currentFamily.family}" já enviada recentemente em "${past.title}"`
+        };
+      }
+    }
+
+    // B) Se tiver substantivo de alto impacto idêntico
+    const pastNouns = extractCoreNouns(past.title);
+    for (const noun of currentNouns) {
+      if (pastNouns.includes(noun)) {
+        const highImpactWords = ['parafusadeira', 'furadeira', 'creatina', 'whey', 'fone', 'tenis', 'batedeira', 'liquidificador', 'toalha', 'mochila', 'smartwatch', 'ventilador', 'inversor', 'sanduicheira'];
+        if (highImpactWords.includes(noun)) {
+          return {
+            monotonous: true,
+            reason: `termo "${noun}" já enviado recentemente no disparo "${past.title}"`
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Trava de tempo extra para produtos de altíssima saturação (Parafusadeiras, Creatinas)
+  if (currentFamily && ['ferramentas_perfuracao', 'suplementos'].includes(currentFamily.family)) {
+    for (let i = postedRecords.length - 1; i >= 0; i--) {
+      const past = postedRecords[i];
+      if (past.postedAt && (now - past.postedAt > maxAgeMs)) break;
+      const pastFamily = detectProductFamily(past.title);
+      if (pastFamily && pastFamily.family === currentFamily.family) {
+        const hoursAgo = past.postedAt ? Math.round((now - past.postedAt) / (3600 * 1000) * 10) / 10 : 0;
+        return {
+          monotonous: true,
+          reason: `limite temporal ativo para ${currentFamily.family} (último envio há ${hoursAgo}h, mínimo ${windowHours}h)`
+        };
+      }
+    }
+  }
+
+  return { monotonous: false };
+}
+
 function loadAutoPostConfig() {
   const defaults = {
     targetGroupId: '120363410039530708@g.us',
@@ -3042,6 +3150,8 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
         if (!d || !hasValidImageUrl(d.img)) continue;
         if (!matchesStagePrice(d.price)) continue;
         if (isProductAlreadyPosted(d)) continue;
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         // Prioriza estritamente produtos com desconto real comprovado no Mercado Livre (De: e Por:)
         if (!d.oldPrice || d.oldPrice <= d.price) continue;
         const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
@@ -3063,6 +3173,8 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
         if (!d || !hasValidImageUrl(d.img)) continue;
         if (!matchesStagePrice(d.price)) continue;
         if (isProductAlreadyPosted(d)) continue;
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         if (!d.oldPrice || d.oldPrice <= d.price) continue;
         const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
         if (isStage3 || discountNum >= 10) {
@@ -3082,6 +3194,8 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
       if (!d || !hasValidImageUrl(d.img)) continue;
       if (!matchesStagePrice(d.price)) continue;
       if (isProductAlreadyPosted(d)) continue;
+      const monotony = isProductMonotonous(d);
+      if (monotony.monotonous) continue;
       if (!d.oldPrice || d.oldPrice <= d.price) continue;
       return d;
     }
@@ -3095,32 +3209,41 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
     for (const d of rescueDeals) {
       if (!d || !hasValidImageUrl(d.img)) continue;
       if (isProductAlreadyPosted(d)) continue;
+      const monotony = isProductMonotonous(d);
+      if (monotony.monotonous) continue;
       if (!d.oldPrice || d.oldPrice <= d.price) continue;
       return d;
     }
   } catch (e) {}
 
-  // 5. Fallback por Termos Populares de Alta Conversão (garantia extra para nunca faltar ofertas no grupo)
+  // 5. Fallback por Termos Populares de Alta Conversão com Rotação Dinâmica (evita cair sempre no mesmo nicho)
   const SEARCH_FALLBACKS = [
-    'https://www.mercadolivre.com.br/c/ferramentas',
     'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
     'https://www.mercadolivre.com.br/c/casa-moveis-e-decoracao',
+    'https://www.mercadolivre.com.br/c/acessorios-para-veiculos',
+    'https://www.mercadolivre.com.br/c/esportes-e-fitness',
+    'https://www.mercadolivre.com.br/c/eletrodomesticos',
+    'https://www.mercadolivre.com.br/c/ferramentas',
     'https://www.mercadolivre.com.br/mais-vendidos'
   ];
-  for (const searchUrl of SEARCH_FALLBACKS) {
+  // Embaralha para que cada fallback teste categorias variadas
+  const shuffledFallbacks = [...SEARCH_FALLBACKS].sort(() => Math.random() - 0.5);
+  for (const searchUrl of shuffledFallbacks) {
     try {
       const searchDeals = await scrapeDealsPage(searchUrl);
       for (const d of searchDeals) {
         if (!d || !hasValidImageUrl(d.img)) continue;
         if (!matchesStagePrice(d.price)) continue;
         if (isProductAlreadyPosted(d)) continue;
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         if (!d.oldPrice || d.oldPrice <= d.price) continue;
         return d;
       }
     } catch (e) {}
   }
 
-  // 6. Super Fallback Resiliente: Coleta ofertas ao vivo oficiais do Mercado Livre respeitando estritamente a janela de 72h
+  // 6. Super Fallback Resiliente: Coleta ofertas ao vivo oficiais do Mercado Livre respeitando estritamente a janela de 72h e Anti-Monotonia
   console.log(`⚡ [Auto-Post] Buscando garantia de oferta ao vivo para ${activeStage?.name || 'etapa atual'}...`);
   try {
     const stageDeals = await scrapeMercadoLivreFeedFallback(sources[0] || '', activeStage?.name || '');
@@ -3129,19 +3252,23 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
       if (!matchesStagePrice(d.price)) continue;
       if (!d.oldPrice || d.oldPrice <= d.price) continue;
       if (!isProductAlreadyPosted(d, 72)) {
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         return d;
       }
     }
     
     // Se a categoria específica estiver temporariamente esgotada em 72h,
-    // busca no feed geral de Mais Vendidos mantendo a proteção anti-repetição de 72h
-    console.log(`🛡️ [Auto-Post] Categoria esgotada nas últimas 72h. Buscando nos Mais Vendidos gerais inéditos...`);
+    // busca no feed geral de Mais Vendidos mantendo a proteção anti-repetição de 72h e anti-monotonia
+    console.log(`🛡️ [Auto-Post] Categoria esgotada nas últimas 72h. Buscando nos Mais Vendidos gerais inéditos e variados...`);
     const geralDeals = await scrapeBestSellers('https://www.mercadolivre.com.br/mais-vendidos');
     for (const d of geralDeals) {
       if (!d || !hasValidImageUrl(d.img)) continue;
       if (!matchesStagePrice(d.price)) continue;
       if (!d.oldPrice || d.oldPrice <= d.price) continue;
       if (!isProductAlreadyPosted(d, 72)) {
+        const monotony = isProductMonotonous(d);
+        if (monotony.monotonous) continue;
         return d;
       }
     }
