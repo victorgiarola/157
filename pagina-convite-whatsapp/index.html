@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Garimpo de Ofertas ML | Grupo VIP WhatsApp</title>
+
+  <!-- Metatags para SEO e Compartilhamento (Facebook / WhatsApp / Instagram) -->
+  <meta name="description"
+    content="Entre no Grupo VIP de Ofertas e receba achadinhos, cupons exclusivos e descontos de até 80% no Mercado Livre direto no seu WhatsApp!">
+  <meta property="og:title" content="Garimpo de Ofertas ML | Grupo VIP Oficial">
+  <meta property="og:description"
+    content="Achadinhos secretos, cupons e descontos de até 80% no Mercado Livre. 100% Gratuito!">
+  <meta property="og:type" content="website">
+  <meta property="og:image"
+    content="https://http2.mlstatic.com/frontend-assets/ui-navigation/5.21.22/mercadolibre/logo__large_plus.png">
+  <meta name="theme-color" content="#0d1117">
+
+  <!-- Fontes do Google -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet">
+
+  <!-- ========================================== -->
+  <!-- META PIXEL DO FACEBOOK (CONFIGURÁVEL)      -->
+  <!-- ========================================== -->
+  <script>
+    // 👉 SE VOCÊ TIVER UM PIXEL DO FACEBOOK, COLOQUE O SEU ID ENTRE AS ASPAS ABAIXO:
+    // Exemplo: var PIXEL_ID = '123456789012345';
+    var PIXEL_ID = '2528560860989365';
+
+    !function (f, b, e, v, n, t, s) {
+      if (f.fbq) return; n = f.fbq = function () {
+        n.callMethod ?
+        n.callMethod.apply(n, arguments) : n.queue.push(arguments)
+      };
+      if (!f._fbq) f._fbq = n; n.push = n; n.loaded = !0; n.version = '2.0';
+      n.queue = []; t = b.createElement(e); t.async = !0;
+      t.src = v; s = b.getElementsByTagName(e)[0];
+      s.parentNode.insertBefore(t, s)
+    }(window, document, 'script',
+      'https://connect.facebook.net/en_US/fbevents.js');
+
+    if (PIXEL_ID && PIXEL_ID !== 'SEU_PIXEL_ID_AQUI') {
+      fbq('init', PIXEL_ID);
+      fbq('track', 'PageView');
+    }
+  </script>
+
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #090d16;
+      color: #f3f4f6;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      position: relative;
+      overflow-x: hidden;
+    }
+
+    /* Brilho de Fundo Dinâmico */
+    .ambient-glow {
+      position: absolute;
+      top: -120px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 480px;
+      height: 480px;
+      background: radial-gradient(circle, rgba(255, 230, 0, 0.18) 0%, rgba(37, 211, 102, 0.12) 40%, rgba(0, 0, 0, 0) 70%);
+      filter: blur(60px);
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 420px;
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    /* Card Principal */
+    .card {
+      background: rgba(17, 24, 39, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(16px);
+      border-radius: 28px;
+      padding: 32px 20px;
+      width: 100%;
+      box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.6), 0 0 25px rgba(255, 230, 0, 0.05);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    /* Avatar do Grupo com Pulso */
+    .avatar-wrapper {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      margin-bottom: 18px;
+    }
+
+    .avatar-glow {
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #ffe600, #25D366);
+      filter: blur(8px);
+      opacity: 0.7;
+      animation: pulse-glow 3s infinite alternate;
+    }
+
+    .avatar {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: #1e293b;
+      border: 3px solid #ffe600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 40px;
+      box-shadow: 0 8px 16px rgba(0, 0, 0, 0.4);
+    }
+
+    .status-badge {
+      position: absolute;
+      bottom: 2px;
+      right: 2px;
+      background: #22c55e;
+      border: 3px solid #111827;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+    }
+
+    /* Título e Badges */
+    .title-area {
+      margin-bottom: 12px;
+    }
+
+    .title {
+      font-size: 22px;
+      font-weight: 800;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      letter-spacing: -0.3px;
+    }
+
+    .verified-icon {
+      color: #38bdf8;
+      width: 20px;
+      height: 20px;
+    }
+
+    .category-badge {
+      display: inline-block;
+      margin-top: 6px;
+      background: rgba(255, 230, 0, 0.12);
+      color: #ffe600;
+      border: 1px solid rgba(255, 230, 0, 0.3);
+      padding: 4px 12px;
+      border-radius: 100px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .description {
+      font-size: 14px;
+      color: #9ca3af;
+      line-height: 1.5;
+      margin-bottom: 24px;
+      padding: 0 8px;
+    }
+
+    .description b {
+      color: #f3f4f6;
+    }
+
+    /* Botão Principal Pulsante */
+    .cta-button {
+      position: relative;
+      width: 100%;
+      background: linear-gradient(135deg, #25D366 0%, #128C7E 100%);
+      color: #ffffff;
+      text-decoration: none;
+      padding: 18px 24px;
+      border-radius: 18px;
+      font-size: 16px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      box-shadow: 0 10px 25px -5px rgba(37, 211, 102, 0.4), 0 0 15px rgba(37, 211, 102, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      transition: all 0.25s ease;
+      animation: button-bounce 2.2s infinite ease-in-out;
+    }
+
+    .cta-button:hover,
+    .cta-button:active {
+      transform: translateY(-2px) scale(1.02);
+      box-shadow: 0 15px 35px -5px rgba(37, 211, 102, 0.6);
+    }
+
+    .whatsapp-icon {
+      width: 28px;
+      height: 28px;
+      fill: currentColor;
+      flex-shrink: 0;
+    }
+
+    .cta-text {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      text-align: left;
+    }
+
+    .cta-title {
+      font-size: 16px;
+      font-weight: 800;
+      line-height: 1.2;
+    }
+
+    .cta-subtitle {
+      font-size: 11px;
+      font-weight: 500;
+      opacity: 0.9;
+      margin-top: 2px;
+    }
+
+    /* Card de Vagas do Novo Grupo VIP */
+    .slots-card {
+      width: 100%;
+      margin-top: 18px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 16px;
+      padding: 14px 16px;
+      text-align: left;
+    }
+
+    .slots-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .slots-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #e2e8f0;
+    }
+
+    .slots-count {
+      font-size: 14px;
+      font-weight: 800;
+      color: #22c55e;
+    }
+
+    .slots-max {
+      color: #94a3b8;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .progress-bar-bg {
+      width: 100%;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 100px;
+      overflow: hidden;
+      margin-bottom: 8px;
+      position: relative;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #22c55e 0%, #ffe600 100%);
+      border-radius: 100px;
+      transition: width 1s ease-in-out;
+      box-shadow: 0 0 10px rgba(34, 197, 94, 0.5);
+    }
+
+    .slots-urgency {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      background: #22c55e;
+      border-radius: 50%;
+      box-shadow: 0 0 10px #22c55e;
+      animation: blink 1.5s infinite;
+      flex-shrink: 0;
+    }
+
+    /* Lista de Benefícios */
+    .benefits-box {
+      width: 100%;
+      margin-top: 24px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      padding-top: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      text-align: left;
+    }
+
+    .benefit-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .benefit-emoji {
+      font-size: 20px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .benefit-text {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.4;
+    }
+
+    .benefit-text strong {
+      color: #f8fafc;
+      display: block;
+    }
+
+    /* Rodapé Seguro */
+    .footer {
+      margin-top: 24px;
+      font-size: 11px;
+      color: #64748b;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .secure-badge {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      color: #10b981;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    /* Animações */
+    @keyframes pulse-glow {
+      0% {
+        opacity: 0.5;
+        transform: scale(0.98);
+      }
+
+      100% {
+        opacity: 0.85;
+        transform: scale(1.05);
+      }
+    }
+
+    @keyframes button-bounce {
+
+      0%,
+      100% {
+        transform: scale(1);
+      }
+
+      50% {
+        transform: scale(1.025);
+      }
+    }
+
+    @keyframes blink {
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.3;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="ambient-glow"></div>
+
+  <div class="container">
+    <div class="card">
+
+      <!-- Avatar com radar animado -->
+      <div class="avatar-wrapper">
+        <div class="avatar-glow"></div>
+        <div class="avatar">
+          📦
+        </div>
+        <div class="status-badge" title="Grupo Ativo Agora"></div>
+      </div>
+
+      <!-- Título -->
+      <div class="title-area">
+        <h1 class="title">
+          GARIMPO DE OFERTAS
+          <svg class="verified-icon" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+          </svg>
+        </h1>
+        <span class="category-badge">🚀 NOVO GRUPO VIP • VAGAS LIMITADAS</span>
+      </div>
+
+      <!-- Descrição de Alto Impacto -->
+      <p class="description">
+        Novo grupo VIP recém-criado! Garimpamos <b>erros de preço, cupons secretos e descontos de até 80% OFF</b> 24h por dia direto no seu WhatsApp!
+      </p>
+
+      <!-- Botão de Ação com Rastreamento de Lead -->
+      <button class="cta-button" onclick="goToGroup()" id="btn-whatsapp">
+        <svg class="whatsapp-icon" viewBox="0 0 24 24">
+          <path
+            d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-5.46-4.45-9.92-9.91-9.92zm0 18.15c-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31c-.82-1.31-1.26-2.83-1.26-4.38 0-4.54 3.7-8.24 8.25-8.24 4.54 0 8.24 3.7 8.24 8.24 0 4.54-3.7 8.24-8.24 8.24zm4.52-6.17c-.25-.12-1.47-.72-1.7-.81-.23-.08-.39-.12-.56.12-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-2-1.23-.74-.66-1.24-1.47-1.39-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.42.08-.17.04-.31-.02-.43s-.56-1.35-.77-1.85c-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.44.06-.67.31-.23.25-.88.86-.88 2.1 0 1.24.9 2.44 1.03 2.61.12.17 1.77 2.7 4.29 3.79.6.26 1.07.41 1.44.53.61.19 1.16.17 1.6.1.49-.07 1.47-.6 1.68-1.18.21-.58.21-1.07.14-1.18-.06-.11-.22-.18-.47-.3z" />
+        </svg>
+        <div class="cta-text">
+          <span class="cta-title">ENTRAR NO GRUPO VIP</span>
+          <span class="cta-subtitle">100% Gratuito • Acesso Imediato</span>
+        </div>
+      </button>
+
+      <!-- Contador de Vagas do Novo Grupo VIP (Ex: 35/500) -->
+      <div class="slots-card">
+        <div class="slots-header">
+          <div class="slots-left">
+            <span class="live-dot"></span>
+            <span class="slots-title">Vagas do Novo Grupo:</span>
+          </div>
+          <div class="slots-count">
+            <strong id="current-members">35</strong><span class="slots-max"> / 500 preenchidas</span>
+          </div>
+        </div>
+
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="progress-bar" style="width: 7%;"></div>
+        </div>
+
+        <div class="slots-urgency">
+          <span>⚡ <b>Aproveite as primeiras vagas:</b> grupo recém-aberto para garimpar as melhores ofertas!</span>
+        </div>
+      </div>
+
+      <!-- Destaques do Grupo -->
+      <div class="benefits-box">
+        <div class="benefit-item">
+          <span class="benefit-emoji">🔥</span>
+          <div class="benefit-text">
+            <strong>Garimpo Automático 24 Horas</strong>
+            Promoções com desconto real garimpadas automaticamente.
+          </div>
+        </div>
+
+        <div class="benefit-item">
+          <span class="benefit-emoji">🎟️</span>
+          <div class="benefit-text">
+            <strong>Cupons Secretos Testados</strong>
+            Cupons de até 50% OFF antes de esgotarem.
+          </div>
+        </div>
+
+        <div class="benefit-item">
+          <span class="benefit-emoji">🔒</span>
+          <div class="benefit-text">
+            <strong>Grupo Silencioso (Zero Spam)</strong>
+            Apenas administradores enviam mensagens com links verificados.
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Rodapé -->
+    <div class="footer">
+      <div class="secure-badge">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <path
+            d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z" />
+        </svg>
+        <span>Link Seguro Verificado pelo WhatsApp</span>
+      </div>
+      <p>© 2026 Garimpo de Ofertas ML. Todos os direitos reservados.</p>
+    </div>
+  </div>
+
+  <script>
+    // Link do Grupo de WhatsApp
+    var GROUP_LINK = "https://chat.whatsapp.com/LKUajzvz9v123wqntkoqyt?s=cl&p=a&iam=2";
+
+    // Contagem de membros do Novo Grupo VIP
+    var CURRENT_MEMBERS = 35; // Contagem atual
+    var MAX_MEMBERS = 500;   // Limite do grupo novo
+
+    function updateSlotsUI(current, max) {
+      var currentEl = document.getElementById('current-members');
+      var barEl = document.getElementById('progress-bar');
+      if (currentEl) currentEl.innerText = current;
+      if (barEl) {
+        var pct = Math.min(Math.max(Math.round((current / max) * 100), 5), 100);
+        barEl.style.width = pct + '%';
+      }
+    }
+
+    // Tenta sincronizar a contagem real com o robô se estiver rodando
+    function syncLiveMembers() {
+      var apiUrl = window.location.protocol.startsWith('http')
+        ? '/api/whatsapp/group-info'
+        : 'http://localhost:3001/api/whatsapp/group-info';
+
+      fetch(apiUrl)
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (data && data.success && typeof data.membersCount === 'number' && data.membersCount > 0) {
+            CURRENT_MEMBERS = data.membersCount;
+            if (data.maxMembers) MAX_MEMBERS = data.maxMembers;
+            updateSlotsUI(CURRENT_MEMBERS, MAX_MEMBERS);
+          }
+        })
+        .catch(function () {
+          updateSlotsUI(CURRENT_MEMBERS, MAX_MEMBERS);
+        });
+    }
+
+    updateSlotsUI(CURRENT_MEMBERS, MAX_MEMBERS);
+    syncLiveMembers();
+
+    function goToGroup() {
+      // 1. Rastrear evento de LEAD no Meta Pixel (Facebook Ads) se estiver configurado
+      if (typeof fbq === 'function' && typeof PIXEL_ID !== 'undefined' && PIXEL_ID !== 'SEU_PIXEL_ID_AQUI') {
+        fbq('track', 'Lead');
+        fbq('trackCustom', 'CliqueWhatsAppGrupo');
+      }
+
+      // 2. Pequeno delay de 150ms para garantir que o pixel dispare antes de abrir o WhatsApp
+      setTimeout(function () {
+        window.location.href = GROUP_LINK;
+      }, 150);
+    }
+  </script>
+</body>
+
+</html>

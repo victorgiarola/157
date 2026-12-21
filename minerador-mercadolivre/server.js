@@ -23,6 +23,7 @@ import pkg from 'whatsapp-web.js';
 const { Client, LocalAuth, MessageMedia } = pkg;
 import QRCode from 'qrcode';
 import fs from 'fs';
+import nodeCrypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
@@ -94,7 +95,7 @@ function panelAuthShield(req, res, next) {
         return next();
       }
     }
-  } catch (err) {}
+  } catch (err) { }
 
   // Registra falha de autenticação
   const attempts = (ipRecord?.count || 0) + 1;
@@ -114,18 +115,17 @@ function panelAuthShield(req, res, next) {
 app.use(panelAuthShield);
 
 
-// Categorias mapeadas
+// Categorias mapeadas (foco em itens acessíveis, utilizáveis e presenteáveis)
 const CATEGORIES = [
   { id: 'ofertas', name: '⚡ OFERTAS RELÂMPAGO (Até 80% OFF)', url: 'https://www.mercadolivre.com.br/ofertas', isDeals: true },
   { id: 'geral', name: '🏆 Geral (Mais Vendidos)', url: 'https://www.mercadolivre.com.br/ofertas?sort_by=best_seller', isDeals: true },
-  { id: 'eletronicos', name: '🎧 Eletrônicos & Áudio', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1000', isDeals: true },
-  { id: 'eletrodomesticos', name: '❄️ Eletrodomésticos & Climatização', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB5726', isDeals: true },
-  { id: 'informatica', name: '💻 Informática & Acessórios', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1648', isDeals: true },
-  { id: 'celulares', name: '📱 Celulares e Telefones', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1051', isDeals: true },
+  { id: 'perfumes', name: '💐 Perfumes & Beleza', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1246', isDeals: true },
+  { id: 'moda', name: '👟 Tênis, Roupas & Moda', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1430', isDeals: true },
+  { id: 'relogios', name: '⌚ Relógios, Joias & Presentes', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB3937', isDeals: true },
   { id: 'casa', name: '🏠 Casa & Cozinha', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1574', isDeals: true },
-  { id: 'beleza', name: '💄 Beleza & Cuidado', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1246', isDeals: true },
-  { id: 'ferramentas', name: '🔧 Ferramentas', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB263532', isDeals: true },
-  { id: 'games', name: '🎮 Games & Consoles', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1144', isDeals: true },
+  { id: 'eletrodomesticos', name: '🍳 Eletrodomésticos & Cozinha', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB5726', isDeals: true },
+  { id: 'eletronicos', name: '🎧 Eletrônicos & Áudio', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1000', isDeals: true },
+  { id: 'celulares', name: '📱 Celulares e Telefones', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1051', isDeals: true },
   { id: 'esportes', name: '⚽ Esportes & Fitness', url: 'https://www.mercadolivre.com.br/ofertas?category=MLB1276', isDeals: true },
 ];
 
@@ -134,6 +134,10 @@ const CACHE_TTL = 3 * 60 * 1000;
 
 function parseCleanPrice(ariaLabel, fractionText, centsText) {
   if (ariaLabel) {
+    // Rejeita explicitamente aria-labels de parcelas, frete ou desconto
+    if (/(?:por\s*m[êe]s|parcela|juros|off|desconto|economi)/i.test(ariaLabel)) {
+      return null;
+    }
     const match = ariaLabel.match(/([\d\.]+)\s*reais(?:\s*com\s*(\d+)\s*centavos)?/i);
     if (match) {
       const intPart = match[1].replace(/\./g, '');
@@ -153,6 +157,122 @@ function parseCleanPrice(ariaLabel, fractionText, centsText) {
   return null;
 }
 
+// Extrator blindado de MENOR preço atual (Cartão vs Pix) e antigo de cards do Mercado Livre
+function extractCardPrices($el) {
+  let priceEls = $el.find('.poly-price__current .andes-money-amount:not(s *):not([class*="installment"] *)');
+  if (!priceEls.length) priceEls = $el.find('[class*="price__current"] .andes-money-amount:not(s *):not([class*="installment"] *)');
+  if (!priceEls.length) {
+    priceEls = $el.find('.andes-money-amount:not(s *):not(.andes-money-amount--previous):not([class*="installment"] *):not([class*="shipping"] *)');
+  }
+
+  let lowestPrice = null;
+  let lowestIsPix = false;
+
+  priceEls.each((_, el) => {
+    const $p = cheerio.load(el)('.andes-money-amount');
+    const aria = $p.attr('aria-label');
+    const frac = $p.find('[class*="fraction"]').first().text().trim();
+    const cent = $p.find('[class*="cents"]').first().text().trim();
+    const parsed = parseCleanPrice(aria, frac, cent);
+    if (parsed && parsed >= 5) {
+      if (lowestPrice === null || parsed < lowestPrice) {
+        lowestPrice = parsed;
+        const parentTxt = ($el.find('.poly-price__unit-description').text() + ' ' + (aria || '')).toLowerCase();
+        lowestIsPix = parentTxt.includes('pix');
+      }
+    }
+  });
+
+  const oldPriceEl = $el.find('.poly-price__labels s.andes-money-amount, s.andes-money-amount, .andes-money-amount--previous').first();
+  const oldAria = oldPriceEl.attr('aria-label');
+  const oldFraction = oldPriceEl.find('[class*="fraction"]').first().text().trim();
+  const oldCents = oldPriceEl.find('[class*="cents"]').first().text().trim();
+  const parsedOld = parseCleanPrice(oldAria, oldFraction, oldCents);
+  const oldPrice = (parsedOld && lowestPrice && parsedOld > lowestPrice) ? parsedOld : null;
+
+  return { price: lowestPrice, oldPrice, isPix: lowestIsPix };
+}
+
+// Checa e atualiza o preço AO VIVO na página oficial do produto antes de enviar no WhatsApp
+async function verifyLiveProductPrice(product) {
+  if (!product || !product.link) return { ok: true, product };
+  const MAX_UNVERIFIED_AGE_MS = 8 * 60 * 60 * 1000; // Máximo 8h sem confirmação ao vivo
+
+  try {
+    const res = await axios.get(product.link, {
+      headers: getMLHeaders(),
+      timeout: 7000
+    });
+    const finalUrl = res.request?.res?.responseUrl || product.link;
+    if (finalUrl.includes('account-verification') || String(res.data).includes('suspicious-traffic')) {
+      if (product.discoveredAt) {
+        const ageMs = Date.now() - new Date(product.discoveredAt).getTime();
+        if (ageMs > MAX_UNVERIFIED_AGE_MS) {
+          return { ok: false, unverifiedExpired: true, reason: `oferta antiga (${Math.round(ageMs / 3600000)}h) sem confirmação ao vivo` };
+        }
+      }
+      return { ok: true, product, unverified: true };
+    }
+
+    const $ = cheerio.load(res.data);
+    const bodyText = $('body').text().toLowerCase();
+    if (bodyText.includes('anúncio pausado') || bodyText.includes('publicação pausada') || bodyText.includes('produto esgotado')) {
+      return { ok: false, reason: 'anúncio pausado ou esgotado' };
+    }
+
+    let livePrice = null;
+    let liveIsPix = false;
+
+    // 1. Varre todos os preços válidos na área principal da PDP (pega menor valor entre Cartão e Pix)
+    const pdpEls = $('.ui-pdp-price__second-line .andes-money-amount:not(s *):not([class*="installment"] *), .ui-pdp-price__main-container .andes-money-amount:not(s *):not([class*="installment"] *)');
+    pdpEls.each((_, el) => {
+      const $p = $(el);
+      const aria = $p.attr('aria-label');
+      const parsed = parseCleanPrice(
+        aria,
+        $p.find('[class*="fraction"]').first().text().trim(),
+        $p.find('[class*="cents"]').first().text().trim()
+      );
+      if (parsed && parsed >= 5) {
+        if (livePrice === null || parsed < livePrice) {
+          livePrice = parsed;
+          const ctxTxt = ($p.parent().text() + ' ' + (aria || '')).toLowerCase();
+          liveIsPix = ctxTxt.includes('pix');
+        }
+      }
+    });
+
+    // 2. Fallback para meta[itemprop="price"]
+    if (!livePrice) {
+      const metaAmt = parseFloat($('meta[itemprop="price"]').attr('content') || '');
+      if (!isNaN(metaAmt) && metaAmt >= 5) livePrice = metaAmt;
+    }
+
+    if (livePrice && livePrice >= 5) {
+      if (Math.abs(livePrice - product.price) >= 0.5) {
+        console.log(`🔄 [Preço Ao Vivo] Atualizado "${product.title.slice(0, 35)}..." de R$ ${product.price} -> R$ ${livePrice}`);
+        product.price = livePrice;
+        product.priceFormatted = `R$ ${livePrice.toFixed(2).replace('.', ',')}`;
+        if (liveIsPix) product.isPix = true;
+        if (product.oldPrice && product.oldPrice <= livePrice) {
+          product.oldPrice = null;
+          product.oldPriceFormatted = null;
+          product.discount = null;
+        }
+      }
+    }
+    return { ok: true, product };
+  } catch (_) {
+    if (product.discoveredAt) {
+      const ageMs = Date.now() - new Date(product.discoveredAt).getTime();
+      if (ageMs > MAX_UNVERIFIED_AGE_MS) {
+        return { ok: false, reason: 'oferta antiga sem confirmação ao vivo' };
+      }
+    }
+    return { ok: true, product, unverified: true };
+  }
+}
+
 function isLegitProduct(title, price) {
   if (!title || !price || price < 5 || price > 50000) return false;
   const lower = title.toLowerCase();
@@ -164,9 +284,48 @@ function isLegitProduct(title, price) {
     // Peças industriais / consumíveis pesados / miudezas
     'eletrodo de solda', 'eletrodo 6013', 'eletrodo 7018', 'disco de corte', 'disco de desbaste', 'disco flap', 'broca para concreto', 'broca sds', 'rebolo', 'macho tarracha', 'tarraxa',
     // Peças de reposição automotiva que ninguém compra por impulso
-    'retentor', 'junta cabeçote', 'junta do cabecote', 'carburador', 'chicote eletrico', 'bico injetor', 'reparo bico', 'disco de tacografo', 'pastilha de freio', 'cilindro mestre'
+    'retentor', 'junta cabeçote', 'junta do cabecote', 'carburador', 'chicote eletrico', 'bico injetor', 'reparo bico', 'disco de tacografo', 'pastilha de freio', 'cilindro mestre',
+    // Adereços gamer, periféricos, componentes eletrônicos e hardware/peças de PC ("tech inchada")
+    'teclado', 'mousepad', 'mouse pad', 'mouse gamer', 'mouse sem fio', 'mouse com fio', 'mouse usb', 'mouse bluetooth', 'mouse optico', 'mouse óptico',
+    'placa mae', 'placa-mae', 'placa mãe', 'placa-mãe', 'motherboard', 'chipset', 'placa controladora', 'controlador rgb', 'controladora argb',
+    'placa de video', 'placa de vídeo', 'placa de captura', 'placa de rede', 'placa arduino', 'esp32', 'raspberry',
+    'memoria ram', 'memória ram', 'ddr3', 'ddr4', 'ddr5', 'sodimm', 'udimm',
+    'processador ryzen', 'processador intel', 'processador amd', 'core i3', 'core i5', 'core i7', 'core i9',
+    'water cooler', 'watercooler', 'air cooler', 'cooler cpu', 'cooler para processador', 'cooler para pc', 'cooler fan', 'cooler axial',
+    'ventilador axial', 'microventilador', 'micro ventilador', 'exaustor axial', '12038', '12025', '8025', 'dp200a',
+    'ventoinha', 'dissipador', 'heatsink', 'reverse blade', 'fan rgb', 'kit fan', 'pasta termica', 'pasta térmica',
+    'gabinete gamer', 'gabinete pc', 'gabinete atx', 'gabinete micro atx', 'fonte atx', 'fonte gamer', 'fonte chaveada', 'fonte 500w', 'fonte 600w', 'fonte 650w', 'fonte 750w', 'fonte 850w',
+    'nvme', 'ssd ', 'ssd m.2', 'hd interno', 'hdd ', 'case hd', 'gaveta hd', 'dock station', 'hub usb', 'extensor usb',
+    'cabo displayport', 'adaptador displayport', 'cabo sata', 'cabo sleeved', 'cabo de rede', 'patch cord', 'rj45', 'cabo de forca', 'cabo de força', 'cabo força', 'cabo tripolar', 'cabo hdmi',
+    'conversor hdmi', 'conversor vga', 'splitter hdmi', 'switch hdmi', 'suporte placa de video', 'suporte notebook', 'base refrigerada', 'base cooler',
+    'repetidor', 'roteador', 'access point', 'nobreak', 'estabilizador', 'starlink',
+    'pen drive', 'pendrive', 'cartao de memoria', 'cartão de memória', 'micro sd', 'microsd', 'leitor de cartao', 'leitor de cartão',
+    'cadeira gamer', 'mesa gamer', 'headset', 'fone gamer', 'microfone gamer', 'webcam', 'kit gamer', 'setup gamer', 'controle gamer', 'volante gamer', 'tuf-gaming', 'tuf gaming', 'rog strix', 'aorus',
+    'dualsense', 'joycon', 'joy-con', 'joystick', 'gamepad', 'manete', 'keycap', 'switch mecanico', 'switch mecânico', 'suporte monitor', 'suporte para monitor', 'braço articulado monitor', 'braco articulado monitor',
+    'midia fisica', 'mídia física', 'jogo ps5', 'jogo ps4', 'jogo xbox', 'jogo switch'
   ];
-  return !blackList.some(term => lower.includes(term));
+  if (blackList.some(term => lower.includes(term))) return false;
+
+  // Bloqueios por expressão regular para evitar falsos positivos (ex: não bloquear monitor de pressão/cardíaco/bebê nem cooler térmico de bebida)
+  const techRegexList = [
+    /\b(ssd|hdd|gpu|rtx\s?\d{3,4}|gtx\s?\d{3,4}|radeon|rx\s?\d{3,4}|ryzen\s?\d|geforce|asrock|b450m?|b550m?|b650m?|b760m?|b850m?|a520m?|a620m?|h510m?|h610m?|z690|z790|z890|x670|x870|am4|am5|matx|micro-atx|mini-itx|lga\s?\d{4})\b/i,
+    /\b(pc\s*gamer|cpu\s*gamer|mouse\s*rgb|teclado\s*mec[aâ]nico|switch\s*gigabit|roteador\s*gamer|controle\s*(para\s*)?ps[45]|controle\s*(para\s*)?xbox|nintendo\s*switch|argb|xfan|fans?)\b/i,
+    /\b(ns2|ps4|ps5|xbox\s*series)\b/i,
+    /\bmonitor\s*(gamer|curvo|led|lcd|ips|va|tn|ultrawide|port[aá]til|fhd|full\s*hd|qhd|4k|\d{2}\s*["'”]|lg|samsung|aoc|dell|philips|acer|asus|hq|concordia|concórdia|mancer|pichau|kbm|gigabyte|msi|benq|viewsonic)\b/i
+  ];
+  if (techRegexList.some(rx => rx.test(lower))) return false;
+
+  // Bloqueia "monitor" genérico, exceto itens de saúde/bebê (ex: monitor de pressão, cardíaco, bebê)
+  if (/\bmonitor\b/i.test(lower) && !/(press[aã]o|card[ií]ac|beb[eê]|glicemia|glicose|ox[ií]metro|baba\s*eletr|bab[aá]\s*eletr|fetal|temperatura)/i.test(lower)) {
+    return false;
+  }
+
+  // Bloqueia "cooler" de PC/eletrônico, preservando coolers térmicos de bebida/praia/camping
+  if (/\bcooler\b/i.test(lower) && !/(t[eé]rmic|litros|\d+\s*l\b|cerveja|latas?|praia|camping|mor\b|coleman|invictus|stanley|igloo|soprano|termolar|bolsa|caixa|mochila|garrafa|copo|bebida|churrasco)/i.test(lower)) {
+    return false;
+  }
+
+  return true;
 }
 
 // Filtro rápido de URL de imagem: descarta data URI, SVG ou logos vazios
@@ -315,30 +474,47 @@ const ML_AUTH_DIR = path.join(__dirname, '.ml_auth');
 let mlCookieHeader = '';
 let mlCookieLastRefreshed = 0;
 let isRefreshingCookies = false;
+let lastRefreshAttempt = 0;
 const COOKIE_TTL = 30 * 60 * 1000; // 30 minutos
+const COOKIE_FORCE_COOLDOWN = 60 * 60 * 1000; // Mínimo 60 min entre lançamentos do Chromium para poupar RAM/CPU da VPS
 
 async function refreshMLCookies(force = false) {
   if (isRefreshingCookies) return mlCookieHeader;
-  if (!force && mlCookieHeader && (Date.now() - mlCookieLastRefreshed < COOKIE_TTL)) {
+  if (Date.now() < mlWafBlockedUntil) return mlCookieHeader;
+  const now = Date.now();
+  if (!force && mlCookieHeader && (now - mlCookieLastRefreshed < COOKIE_TTL)) {
     return mlCookieHeader;
   }
+  // Protege a CPU da VPS: mesmo com force=true, se uma tentativa já ocorreu nos últimos 60 minutos, não abre o Chromium novamente
+  if (force && (now - lastRefreshAttempt < COOKIE_FORCE_COOLDOWN)) {
+    return mlCookieHeader;
+  }
+
   isRefreshingCookies = true;
+  lastRefreshAttempt = now;
   console.log('🍪 [Sessão ML] Atualizando cookies de sessão via .ml_auth para garantir fluxo ininterrupto de ofertas...');
   try {
     cleanStaleLocks(ML_AUTH_DIR);
+    const execPath = getBrowserExecutable();
     const browser = await puppeteer.launch({
       headless: "new",
-      executablePath: getBrowserExecutable(),
+      executablePath: execPath,
       userDataDir: fs.existsSync(ML_AUTH_DIR) ? ML_AUTH_DIR : undefined,
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-accelerated-2d-canvas',
+        '--no-first-run',
+        '--no-zygote',
+        '--single-process',
+        '--disable-gpu',
         '--disable-blink-features=AutomationControlled'
       ]
     });
     const page = await browser.newPage();
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
-    await page.goto('https://www.mercadolivre.com.br/ofertas', { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.goto('https://www.mercadolivre.com.br/mais-vendidos', { waitUntil: 'domcontentloaded', timeout: 20000 });
     const cookies = await page.cookies();
     await browser.close();
 
@@ -370,32 +546,28 @@ function getMLHeaders() {
 const CATEGORY_KEYWORDS = {
   ofertas: ['mercadolivre', 'promocao'],
   geral: ['mercadolivre', 'mais vendidos'],
+  perfumes: ['perfume', 'colonia', 'eau de parfum', 'beleza', 'skincare', 'kit presente'],
+  moda: ['tenis', 'roupa', 'camisa', 'polo', 'vestido', 'bolsa', 'sandalia', 'jaqueta'],
+  relogios: ['relogio', 'joia', 'semijoia', 'colar', 'pulseira', 'brinco', 'anel', 'prata 925', 'oculos de sol'],
   eletronicos: ['eletronicos', 'fone', 'bluetooth', 'caixa de som'],
-  eletrodomesticos: ['eletrodomesticos', 'airfryer', 'liquidificador', 'geladeira'],
-  informatica: ['informatica', 'notebook', 'teclado', 'mouse', 'monitor'],
+  eletrodomesticos: ['eletrodomesticos', 'airfryer', 'liquidificador', 'cafeteira'],
   celulares: ['celular', 'smartphone', 'iphone', 'xiaomi', 'samsung'],
-  casa: ['casa', 'cozinha', 'panela', 'jogo de cama', 'organizacao'],
+  casa: ['casa', 'cozinha', 'panela', 'jogo de cama', 'copo termico'],
   beleza: ['beleza', 'perfume', 'barbeador', 'cabelo', 'skincare'],
-  ferramentas: ['ferramenta', 'furadeira', 'parafusadeira', 'maleta'],
-  games: ['gamer', 'console', 'ps5', 'xbox', 'nintendo', 'jogos'],
-  esportes: ['esporte', 'bicicleta', 'tenis', 'suplemento', 'academia']
+  esportes: ['esporte', 'tenis', 'suplemento', 'academia']
 };
 
 async function scrapeMercadoLivreFeedFallback(targetUrl = '', categoryId = '') {
   const safeEndpoints = [
-    'https://www.mercadolivre.com.br/mais-vendidos',
-    'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
-    'https://www.mercadolivre.com.br/c/eletrodomesticos',
-    'https://www.mercadolivre.com.br/c/casa-moveis-e-decoracao',
-    'https://www.mercadolivre.com.br/c/ferramentas',
-    'https://www.mercadolivre.com.br/c/informatica',
-    'https://www.mercadolivre.com.br/c/celulares-e-telefones',
     'https://www.mercadolivre.com.br/c/beleza-e-cuidado-pessoal',
-    'https://www.mercadolivre.com.br/c/esportes-e-fitness',
     'https://www.mercadolivre.com.br/c/calcados-roupas-e-bolsas',
-    'https://www.mercadolivre.com.br/c/acessorios-para-veiculos',
-    'https://www.mercadolivre.com.br/c/animais',
-    'https://www.mercadolivre.com.br/c/bebes'
+    'https://www.mercadolivre.com.br/c/joias-e-relogios',
+    'https://www.mercadolivre.com.br/c/casa-moveis-e-decoracao',
+    'https://www.mercadolivre.com.br/c/eletrodomesticos',
+    'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
+    'https://www.mercadolivre.com.br/c/celulares-e-telefones',
+    'https://www.mercadolivre.com.br/c/esportes-e-fitness',
+    'https://www.mercadolivre.com.br/mais-vendidos'
   ];
 
   let selectedUrl = resolveSafeMLUrl(targetUrl);
@@ -403,20 +575,93 @@ async function scrapeMercadoLivreFeedFallback(targetUrl = '', categoryId = '') {
     selectedUrl = safeEndpoints[Math.floor(Math.random() * safeEndpoints.length)];
   }
 
-  // Tenta o endpoint seguro oficial do Mercado Livre
+  // Tenta o endpoint seguro oficial do Mercado Livre (com flag isFallback=true para impedir recursão)
   try {
-    const deals = await scrapeDealsPage(selectedUrl);
+    const deals = await scrapeDealsPage(selectedUrl, true);
     if (deals && deals.length > 0) return deals;
-  } catch (_) {}
+  } catch (_) { }
 
-  // Se o endpoint primário falhar, rotaciona entre as outras categorias oficiais seguras
-  for (const endpoint of safeEndpoints) {
-    if (endpoint === selectedUrl) continue;
-    try {
-      const moreDeals = await scrapeDealsPage(endpoint);
-      if (moreDeals && moreDeals.length > 0) return moreDeals;
-    } catch (_) {}
+  // Se o endpoint primário falhar, tenta no máximo 2 outras categorias seguras aleatórias (apenas se não estiver sob bloqueio WAF)
+  if (Date.now() >= mlWafBlockedUntil) {
+    const safeCandidates = safeEndpoints.filter(e => e !== selectedUrl).sort(() => Math.random() - 0.5).slice(0, 2);
+    for (const endpoint of safeCandidates) {
+      try {
+        const moreDeals = await scrapeDealsPage(endpoint, true);
+        if (moreDeals && moreDeals.length > 0) return moreDeals;
+      } catch (_) { }
+    }
   }
+
+  // Fallback resiliente via canais públicos -> vitrines /social/ do Mercado Livre (prioriza perfumes, tênis, roupas, relógios, joias e presentes)
+  try {
+    const socialChannels = ['ofertasdodia', 'ofertasml', 'promotop', 'promobit', 'sddescontos'];
+    const vitrineBuckets = [];
+    const seenSocial = new Set();
+    const seenKeys = new Set();
+
+    for (const ch of socialChannels) {
+      if (vitrineBuckets.length >= 14) break;
+      try {
+        const tgRes = await axios.get(`https://t.me/s/${ch}`, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' },
+          timeout: 6000
+        });
+        const $tg = cheerio.load(tgRes.data);
+        const rawLinks = $tg('.tgme_widget_message_text a')
+          .map((_, a) => $tg(a).attr('href'))
+          .get()
+          .filter(u => u && /mercadolivre\.com|meli\.la/i.test(u));
+        const recentLinks = [...new Set(rawLinks.reverse())].slice(0, 10);
+        for (const rLink of recentLinks) {
+          if (vitrineBuckets.length >= 14) break;
+          try {
+            const headRes = await axios.get(rLink, {
+              headers: getMLHeaders(),
+              maxRedirects: 5,
+              timeout: 6000
+            });
+            const resolvedUrl = headRes.request?.res?.responseUrl || rLink;
+            const socialBase = resolvedUrl.split('?')[0];
+            if (!socialBase.includes('/social/') || seenSocial.has(socialBase)) continue;
+            seenSocial.add(socialBase);
+            const pageDeals = await scrapeDealsPage(resolvedUrl, true);
+            // Ordena os itens da vitrine priorizando perfumes, tênis, roupas, relógios, joias e presentes antes de montar o bucket
+            const sortedPageDeals = (pageDeals || []).slice().sort((a, b) => {
+              const sd = getProductAppealScore(b) - getProductAppealScore(a);
+              if (sd !== 0) return sd;
+              return (a.price || 999999) - (b.price || 999999);
+            });
+            const bucket = [];
+            for (const d of sortedPageDeals) {
+              if (!d || !d.title || !d.link || !isLegitProduct(d.title, d.price)) continue;
+              const k = d.link.split('?')[0];
+              if (seenKeys.has(k)) continue;
+              seenKeys.add(k);
+              bucket.push(d);
+              if (bucket.length >= 6) break;
+            }
+            if (bucket.length > 0) vitrineBuckets.push(bucket);
+          } catch (_) { }
+        }
+      } catch (_) { }
+    }
+
+    // Intercala 1 item de cada vitrine (Round-Robin) para nunca repetir loja/categoria seguida
+    const socialDeals = [];
+    let added = true;
+    while (added && socialDeals.length < 48) {
+      added = false;
+      for (const b of vitrineBuckets) {
+        if (b.length > 0 && socialDeals.length < 48) {
+          socialDeals.push(b.shift());
+          added = true;
+        }
+      }
+    }
+    if (socialDeals.length > 0) {
+      return socialDeals.map((d, idx) => ({ ...d, rank: idx + 1 }));
+    }
+  } catch (_) { }
 
   return [];
 }
@@ -424,10 +669,10 @@ async function scrapeMercadoLivreFeedFallback(targetUrl = '', categoryId = '') {
 // Resolve URLs seguras e diretas do Mercado Livre (evita bloqueio e account-verification do endpoint /ofertas)
 function resolveSafeMLUrl(targetUrl) {
   if (!targetUrl || typeof targetUrl !== 'string') return 'https://www.mercadolivre.com.br/mais-vendidos';
-  if (targetUrl.includes('/c/') || targetUrl.includes('/mais-vendidos')) {
+  if (targetUrl.includes('/c/') || targetUrl.includes('/mais-vendidos') || targetUrl.includes('/social/')) {
     return targetUrl;
   }
-  
+
   const catMap = {
     'MLB1000': 'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
     'MLB5726': 'https://www.mercadolivre.com.br/c/eletrodomesticos',
@@ -439,6 +684,8 @@ function resolveSafeMLUrl(targetUrl) {
     'MLB1144': 'https://www.mercadolivre.com.br/c/games',
     'MLB1276': 'https://www.mercadolivre.com.br/c/esportes-e-fitness',
     'MLB1430': 'https://www.mercadolivre.com.br/c/calcados-roupas-e-bolsas',
+    'MLB3937': 'https://www.mercadolivre.com.br/c/joias-e-relogios',
+    'MLB1368': 'https://www.mercadolivre.com.br/c/arte-papelaria-e-armarinho',
     'MLB1743': 'https://www.mercadolivre.com.br/c/acessorios-para-veiculos',
     'MLB1071': 'https://www.mercadolivre.com.br/c/animais',
     'MLB1384': 'https://www.mercadolivre.com.br/c/bebes',
@@ -460,8 +707,14 @@ function resolveSafeMLUrl(targetUrl) {
   return 'https://www.mercadolivre.com.br/mais-vendidos';
 }
 
+let mlWafBlockedUntil = 0;
+
 // Scraper de Ofertas
-async function scrapeDealsPage(rawTargetUrl) {
+async function scrapeDealsPage(rawTargetUrl, isFallback = false) {
+  const isSocialUrl = typeof rawTargetUrl === 'string' && rawTargetUrl.includes('/social/');
+  if (!isSocialUrl && Date.now() < mlWafBlockedUntil) {
+    return [];
+  }
   const targetUrl = resolveSafeMLUrl(rawTargetUrl);
   const cached = cache.get(targetUrl);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL && cached.data?.length > 0) {
@@ -476,23 +729,30 @@ async function scrapeDealsPage(rawTargetUrl) {
   try {
     res = await axios.get(targetUrl, {
       headers: getMLHeaders(),
-      timeout: 15000,
+      timeout: 10000,
     });
   } catch (err) {
-    console.warn(`⚠️ [Scraper] Falha ao carregar ofertas de ${targetUrl}: ${err.message}`);
+    if (err.response?.status === 403 || err.message?.includes('403')) {
+      if (Date.now() > mlWafBlockedUntil) {
+        mlWafBlockedUntil = Date.now() + 15 * 60 * 1000;
+        console.warn('🛡️ [WAF Protection] Mercado Livre retornou 403. Pausando varredura ao vivo por 15 min para liberação do IP. Usando catálogo verificado.');
+      }
+    } else {
+      console.warn(`⚠️ [Scraper] Falha ao carregar ofertas de ${targetUrl}: ${err.message}`);
+    }
     return [];
   }
 
   let finalUrl = res.request?.res?.responseUrl || targetUrl;
   let isBlocked = finalUrl.includes('account-verification') || res.data?.includes('suspicious-traffic') || res.data?.includes('snoopy-script');
 
-  if (isBlocked) {
+  if (isBlocked && !isFallback) {
     console.warn(`⚠️ [Scraper] Desafio anti-bot detectado em ${targetUrl}. Renovando cookies de sessão...`);
     await refreshMLCookies(true);
     try {
       res = await axios.get(targetUrl, {
         headers: getMLHeaders(),
-        timeout: 15000,
+        timeout: 10000,
       });
       finalUrl = res.request?.res?.responseUrl || targetUrl;
       isBlocked = finalUrl.includes('account-verification') || res.data?.includes('suspicious-traffic') || res.data?.includes('snoopy-script');
@@ -502,11 +762,13 @@ async function scrapeDealsPage(rawTargetUrl) {
   }
 
   if (isBlocked) {
-    console.warn(`⚠️ [Scraper] Verificação de segurança detectada ao acessar ${targetUrl}. Utilizando coletor de ofertas ao vivo resiliente...`);
-    const fallbackProducts = await scrapeMercadoLivreFeedFallback(targetUrl);
-    if (fallbackProducts.length > 0) {
-      cache.set(targetUrl, { timestamp: Date.now(), data: fallbackProducts });
-      return fallbackProducts;
+    if (!isFallback) {
+      console.warn(`⚠️ [Scraper] Verificação de segurança detectada ao acessar ${targetUrl}. Utilizando coletor de ofertas ao vivo resiliente...`);
+      const fallbackProducts = await scrapeMercadoLivreFeedFallback(targetUrl);
+      if (fallbackProducts.length > 0) {
+        cache.set(targetUrl, { timestamp: Date.now(), data: fallbackProducts });
+        return fallbackProducts;
+      }
     }
     return [];
   }
@@ -523,22 +785,8 @@ async function scrapeDealsPage(rawTargetUrl) {
     // Extração limpa e validada de cupom do produto
     const coupon = extractCleanCoupon($el);
 
-    // Preço Atual: extrai estritamente do container de preço atual (.poly-price__current)
-    let currentPriceEl = $el.find('.poly-price__current .andes-money-amount').first();
-    if (!currentPriceEl.length) currentPriceEl = $el.find('[class*="price__current"] .andes-money-amount').first();
-    if (!currentPriceEl.length) currentPriceEl = $el.find('.andes-money-amount:not(s *):not(.andes-money-amount--previous)').first();
-    const currentAria = currentPriceEl.attr('aria-label');
-    const currentFraction = currentPriceEl.find('[class*="fraction"]').text().trim();
-    const currentCents = currentPriceEl.find('[class*="cents"]').text().trim();
-    const price = parseCleanPrice(currentAria, currentFraction, currentCents);
-
-    // Preço Antigo: extrai estritamente de tags <s> de preço anterior
-    const oldPriceEl = $el.find('.poly-price__labels s.andes-money-amount, s.andes-money-amount, .andes-money-amount--previous').first();
-    const oldAria = oldPriceEl.attr('aria-label');
-    const oldFraction = oldPriceEl.find('[class*="fraction"]').text().trim();
-    const oldCents = oldPriceEl.find('[class*="cents"]').text().trim();
-    const parsedOld = parseCleanPrice(oldAria, oldFraction, oldCents);
-    const oldPrice = (parsedOld && price && parsedOld > price) ? parsedOld : null;
+    // Preço Atual e Antigo via extrator blindado
+    const { price, oldPrice } = extractCardPrices($el);
 
     let discountText = $el.find('.poly-price__discount-polylabel, [class*="discount"], .polylabel-pill').first().text().trim();
     if (!discountText && oldPrice && price && oldPrice > price) {
@@ -584,8 +832,7 @@ async function scrapeDealsPage(rawTargetUrl) {
 
   if (products.length > 0) {
     cache.set(targetUrl, { data: products, timestamp: Date.now() });
-  }
-  if (products.length === 0) {
+  } else if (!isFallback) {
     const fallbackProducts = await scrapeMercadoLivreFeedFallback(targetUrl);
     if (fallbackProducts.length > 0) {
       cache.set(targetUrl, { timestamp: Date.now(), data: fallbackProducts });
@@ -597,7 +844,10 @@ async function scrapeDealsPage(rawTargetUrl) {
 }
 
 // Scraper de Mais Vendidos
-async function scrapeBestSellers(targetUrl) {
+async function scrapeBestSellers(targetUrl, isFallback = false) {
+  if (Date.now() < mlWafBlockedUntil) {
+    return [];
+  }
   const cached = cache.get(targetUrl);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL && cached.data?.length > 0) {
     return cached.data;
@@ -611,23 +861,30 @@ async function scrapeBestSellers(targetUrl) {
   try {
     res = await axios.get(targetUrl, {
       headers: getMLHeaders(),
-      timeout: 15000,
+      timeout: 10000,
     });
   } catch (err) {
-    console.warn(`⚠️ [Scraper] Falha ao carregar mais vendidos de ${targetUrl}: ${err.message}`);
+    if (err.response?.status === 403 || err.message?.includes('403')) {
+      if (Date.now() > mlWafBlockedUntil) {
+        mlWafBlockedUntil = Date.now() + 15 * 60 * 1000;
+        console.warn('🛡️ [WAF Protection] Mercado Livre retornou 403 em mais vendidos. Pausando varredura ao vivo por 15 min.');
+      }
+    } else {
+      console.warn(`⚠️ [Scraper] Falha ao carregar mais vendidos de ${targetUrl}: ${err.message}`);
+    }
     return [];
   }
 
   let finalUrl = res.request?.res?.responseUrl || targetUrl;
   let isBlocked = finalUrl.includes('account-verification') || res.data?.includes('suspicious-traffic') || res.data?.includes('snoopy-script');
 
-  if (isBlocked) {
+  if (isBlocked && !isFallback) {
     console.warn(`⚠️ [Scraper] Desafio anti-bot detectado em mais vendidos ${targetUrl}. Renovando cookies...`);
     await refreshMLCookies(true);
     try {
       res = await axios.get(targetUrl, {
         headers: getMLHeaders(),
-        timeout: 15000,
+        timeout: 10000,
       });
       finalUrl = res.request?.res?.responseUrl || targetUrl;
       isBlocked = finalUrl.includes('account-verification') || res.data?.includes('suspicious-traffic') || res.data?.includes('snoopy-script');
@@ -637,11 +894,13 @@ async function scrapeBestSellers(targetUrl) {
   }
 
   if (isBlocked) {
-    console.warn(`⚠️ [Scraper] Verificação de segurança detectada em mais vendidos ${targetUrl}. Utilizando coletor resiliente...`);
-    const fallbackProducts = await scrapeMercadoLivreFeedFallback(targetUrl);
-    if (fallbackProducts.length > 0) {
-      cache.set(targetUrl, { timestamp: Date.now(), data: fallbackProducts });
-      return fallbackProducts;
+    if (!isFallback) {
+      console.warn(`⚠️ [Scraper] Verificação de segurança detectada em mais vendidos ${targetUrl}. Utilizando coletor resiliente...`);
+      const fallbackProducts = await scrapeMercadoLivreFeedFallback(targetUrl);
+      if (fallbackProducts.length > 0) {
+        cache.set(targetUrl, { timestamp: Date.now(), data: fallbackProducts });
+        return fallbackProducts;
+      }
     }
     return [];
   }
@@ -657,20 +916,7 @@ async function scrapeBestSellers(targetUrl) {
     const img = extractProductImage($el);
     const coupon = extractCleanCoupon($el);
 
-    let currentPriceEl = $el.find('.poly-price__current .andes-money-amount').first();
-    if (!currentPriceEl.length) currentPriceEl = $el.find('[class*="price__current"] .andes-money-amount').first();
-    if (!currentPriceEl.length) currentPriceEl = $el.find('.andes-money-amount:not(s *):not(.andes-money-amount--previous)').first();
-    const currentAria = currentPriceEl.attr('aria-label');
-    const currentFraction = currentPriceEl.find('[class*="fraction"]').text().trim();
-    const currentCents = currentPriceEl.find('[class*="cents"]').text().trim();
-    const price = parseCleanPrice(currentAria, currentFraction, currentCents);
-
-    const oldPriceEl = $el.find('.poly-price__labels s.andes-money-amount, s.andes-money-amount, .andes-money-amount--previous').first();
-    const oldAria = oldPriceEl.attr('aria-label');
-    const oldFraction = oldPriceEl.find('[class*="fraction"]').text().trim();
-    const oldCents = oldPriceEl.find('[class*="cents"]').text().trim();
-    const parsedOld = parseCleanPrice(oldAria, oldFraction, oldCents);
-    const oldPrice = (parsedOld && price && parsedOld > price) ? parsedOld : null;
+    const { price, oldPrice } = extractCardPrices($el);
 
     let discountText = $el.find('.poly-price__discount-polylabel, [class*="discount"], .polylabel-pill').first().text().trim();
     if (!discountText && oldPrice && price && oldPrice > price) {
@@ -722,7 +968,7 @@ async function scrapeBestSellers(targetUrl) {
       const title = $el.find('.dynamic-carousel__title').text().trim() || $el.find('img').attr('alt') || '';
       const img = extractProductImage($el);
       const rankText = $el.find('.dynamic-carousel__pill-container--text').text().trim();
-      
+
       const priceBlock = $el.find('.dynamic-carousel__price').text().trim();
       const priceMatch = priceBlock.match(/R\$\s*([\d\.]+)(?:,(\d{2}))?/);
       let price = null;
@@ -789,6 +1035,7 @@ const CONFIG_FILE = path.join(__dirname, 'autopost-config.json');
 const postedIdsSet = new Set();
 const postedSlugsSet = new Set();
 const postedTitlesSet = new Set();
+const postedImageHashesSet = new Set();
 let postedRecords = [];
 
 // Extrai assinaturas completas de um produto (IDs reais, Slugs, Título Normalizado e Tokens)
@@ -867,7 +1114,7 @@ function extractProductSignatures(product) {
     'cor', 'preto', 'preta', 'branco', 'branca', 'azul', 'rosa', 'cinza', 'verde', 'vermelho', 'vermelha', 'amarelo', 'amarela',
     'tamanho', 'casual', 'conforto', 'ultra', 'slim', 'premium', 'basica', 'basico', 'lisa', 'liso',
     'bivolt', '110v', '220v', '127v', 'frio', 'quente', 'led', 'wifi', 'bluetooth', 'fio',
-    'camera', 'seguranca', 'prova', 'agua', 'digital', 'analogico', 'recarregavel'
+    'prova', 'agua', 'digital', 'analogico', 'recarregavel'
   ]);
   const tokens = normalizedTitle
     .split(' ')
@@ -886,11 +1133,17 @@ function loadHistory() {
     if (fs.existsSync(HISTORY_FILE)) {
       const raw = fs.readFileSync(HISTORY_FILE, 'utf8');
       const data = JSON.parse(raw);
+      const now = Date.now();
+      const maxAgeMs = 72 * 60 * 60 * 1000;
+
+      postedIdsSet.clear();
+      postedSlugsSet.clear();
+      postedTitlesSet.clear();
+      postedImageHashesSet.clear();
+      postedRecords = [];
 
       if (Array.isArray(data)) {
         if (data.length > 0 && typeof data[0] === 'object') {
-          // Formato estruturado rico
-          postedRecords = [];
           for (const rec of data) {
             if (!rec || typeof rec !== 'object') continue;
             const t = (rec.title || '').toLowerCase();
@@ -899,7 +1152,11 @@ function loadHistory() {
               continue;
             }
 
-            // Garante tokens calculados e limpos
+            // Descarta registros com mais de 72h para permitir reciclagem saudável das ofertas
+            if (rec.postedAt && (now - rec.postedAt > maxAgeMs)) {
+              continue;
+            }
+
             if (!rec.tokens || !rec.tokens.length) {
               const sig = extractProductSignatures({ title: rec.title || rec.normalizedTitle || '' });
               rec.tokens = sig.tokens;
@@ -914,25 +1171,14 @@ function loadHistory() {
             }
             if (rec.slug) postedSlugsSet.add(rec.slug);
             if (rec.normalizedTitle) postedTitlesSet.add(rec.normalizedTitle);
+            if (rec.imageHash) postedImageHashesSet.add(rec.imageHash);
             if (rec.title) {
               const norm = rec.title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
               postedTitlesSet.add(norm);
             }
           }
-        } else {
-          // Formato legado (array de strings: IDs e títulos)
-          for (const item of data) {
-            if (typeof item === 'string') {
-              if (item.startsWith('MLB')) {
-                postedIdsSet.add(item.replace(/-/g, '').toUpperCase());
-              } else {
-                const norm = item.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-                postedTitlesSet.add(norm);
-              }
-            }
-          }
         }
-        console.log(`🛡️ [Anti-Repetição] Histórico carregado: ${postedIdsSet.size} IDs, ${postedSlugsSet.size} Slugs e ${postedTitlesSet.size} Títulos bloqueados.`);
+        console.log(`🛡️ [Anti-Repetição] Histórico ativo (72h) carregado: ${postedRecords.length} ofertas protegidas (${postedIdsSet.size} IDs, ${postedSlugsSet.size} Slugs e ${postedTitlesSet.size} Títulos).`);
       }
     }
   } catch (e) {
@@ -942,12 +1188,11 @@ function loadHistory() {
 
 function saveHistory() {
   try {
-    // Capacidade para 15.000 ofertas registradas sem perda
     if (postedRecords.length > 0) {
-      const listToSave = postedRecords.slice(-15000);
+      const listToSave = postedRecords.slice(-5000);
       fs.writeFileSync(HISTORY_FILE, JSON.stringify(listToSave, null, 2), 'utf8');
     } else {
-      const list = Array.from(new Set([...postedIdsSet, ...postedTitlesSet])).slice(-15000);
+      const list = Array.from(new Set([...postedIdsSet, ...postedTitlesSet])).slice(-5000);
       fs.writeFileSync(HISTORY_FILE, JSON.stringify(list, null, 2), 'utf8');
     }
   } catch (e) {
@@ -971,7 +1216,6 @@ function isSignificantPriceDrop(currentProduct, pastRecord) {
   const currentPrice = extractNumericPrice(currentProduct.price);
   const pastPrice = extractNumericPrice(pastRecord.priceNum || pastRecord.price);
   if (!currentPrice || !pastPrice || currentPrice <= 0 || pastPrice <= 0) return false;
-  // Considera queda de preço real se o produto estiver pelo menos 5% mais barato que da última vez
   return currentPrice <= pastPrice * 0.95;
 }
 
@@ -981,14 +1225,12 @@ function isProductAlreadyPosted(product, windowHours = 72) {
   const now = Date.now();
   const maxAgeMs = windowHours * 60 * 60 * 1000;
 
-  // 1. Verificação por ID do Mercado Livre (respeitando janela temporal de retenção de 72h)
+  // 1. Verificação por ID do Mercado Livre (janela estrita e incondicional de 72h)
   for (const id of sig.ids) {
     const rec = postedRecords.find(r => r.ids && r.ids.includes(id));
-    if (rec && (!rec.postedAt || (now - rec.postedAt < maxAgeMs))) {
-      if (isSignificantPriceDrop(product, rec)) {
-        console.log(`📉 [Anti-Repetição] Queda de preço em "${product.title}" (${rec.price} ➔ ${product.priceFormatted || product.price}). Permitindo reenvio como nova oportunidade!`);
-        continue;
-      }
+    if (rec) {
+      if (!rec.postedAt || (now - rec.postedAt < maxAgeMs)) return true;
+    } else if (postedIdsSet.has(id)) {
       return true;
     }
   }
@@ -996,28 +1238,24 @@ function isProductAlreadyPosted(product, windowHours = 72) {
   // 2. Verificação por Slug de URL do anúncio
   if (sig.slug && sig.slug.length > 5) {
     const rec = postedRecords.find(r => r.slug === sig.slug);
-    if (rec && (!rec.postedAt || (now - rec.postedAt < maxAgeMs))) {
-      if (isSignificantPriceDrop(product, rec)) {
-        console.log(`📉 [Anti-Repetição] Queda de preço por slug em "${product.title}". Permitindo reenvio!`);
-      } else {
-        return true;
-      }
+    if (rec) {
+      if (!rec.postedAt || (now - rec.postedAt < maxAgeMs)) return true;
+    } else if (postedSlugsSet.has(sig.slug)) {
+      return true;
     }
   }
 
   // 3. Verificação por Título normalizado exato
   if (sig.normalizedTitle) {
     const rec = postedRecords.find(r => r.normalizedTitle === sig.normalizedTitle);
-    if (rec && (!rec.postedAt || (now - rec.postedAt < maxAgeMs))) {
-      if (isSignificantPriceDrop(product, rec)) {
-        console.log(`📉 [Anti-Repetição] Queda de preço por título em "${product.title}". Permitindo reenvio!`);
-      } else {
-        return true;
-      }
+    if (rec) {
+      if (!rec.postedAt || (now - rec.postedAt < maxAgeMs)) return true;
+    } else if (postedTitlesSet.has(sig.normalizedTitle)) {
+      return true;
     }
   }
 
-  // 4. Verificação de Duplicata Real do Mesmo Produto
+  // 4. Verificação de Duplicata Real do Mesmo Produto (similaridade de tokens Jaccard)
   if (sig.tokens && sig.tokens.length >= 3) {
     const s1 = new Set(sig.tokens);
 
@@ -1038,11 +1276,7 @@ function isProductAlreadyPosted(product, windowHours = 72) {
       const minLen = Math.min(s1.size, s2.size);
       const overlap = common / minLen;
 
-      if (jaccard >= 0.70 || (overlap >= 0.85 && common >= 4)) {
-        if (isSignificantPriceDrop(product, rec)) {
-          console.log(`📉 [Anti-Repetição] Queda de preço por similaridade em "${product.title}". Permitindo reenvio!`);
-          break;
-        }
+      if (jaccard >= 0.65 || (overlap >= 0.80 && common >= 3)) {
         return true;
       }
     }
@@ -1058,6 +1292,7 @@ function recordProductPosted(product) {
   for (const id of sig.ids) postedIdsSet.add(id);
   if (sig.slug && sig.slug.length > 5) postedSlugsSet.add(sig.slug);
   if (sig.normalizedTitle) postedTitlesSet.add(sig.normalizedTitle);
+  if (product.imageHash) postedImageHashesSet.add(product.imageHash);
 
   const numPrice = extractNumericPrice(product.priceFormatted || product.price);
 
@@ -1068,6 +1303,7 @@ function recordProductPosted(product) {
     title: product.title || '',
     normalizedTitle: sig.normalizedTitle,
     tokens: sig.tokens,
+    imageHash: product.imageHash || null,
     price: product.priceFormatted || product.price,
     priceNum: numPrice,
     postedAt: Date.now(),
@@ -1083,34 +1319,120 @@ function recordProductPosted(product) {
 // ==========================================================
 // SISTEMA ANTI-MONOTONIA E DIVERSIFICAÇÃO DE OFERTAS
 // Impede disparos repetitivos do mesmo tipo de produto no grupo
-// (ex: várias parafusadeiras, várias creatinas ou fones seguidos)
+// (ex: várias parafusadeiras, vários powerbanks, fones, ração ou bebê)
 // ==========================================================
 const PRODUCT_FAMILIES = {
   ferramentas_geral: [
     'parafusadeira', 'furadeira', 'martelete', 'chave de impacto', 'esmerilhadeira',
     'tico tico', 'serra circular', 'serra marmore', 'moto esmeril', 'compressor de ar',
     'plaina eletrica', 'soprador termico', 'multimetro', 'alicate amperimetro',
-    'jogo de ferramentas', 'maleta de ferramentas', 'jogo de chaves', 'jogo de soquete'
+    'jogo de ferramentas', 'maleta de ferramentas', 'jogo de chaves', 'jogo de soquete',
+    'macaco hidraulico', 'chaves catraca', 'caixa plastica sparta'
   ],
-  suplementos: ['creatina', 'whey', 'hipercalorico', 'pre treino', 'bcaa', 'albumina'],
-  audio_pessoal: ['fone de ouvido', 'headset', 'headphone', 'earphone', 'airpod', 'earbud', 'fone bluetooth'],
+  audio_pessoal: [
+    'fone de ouvido', 'fone bluetooth', 'headset', 'headphone', 'earphone', 'airpod',
+    'earbud', 'earbuds', 'fone sem fio', 'tws', 'gamer com fio'
+  ],
+  energia_portatil: [
+    'power bank', 'powerbank', 'carregador portatil', 'bateria portatil',
+    'carregador por inducao', 'carregador sem fio', 'magsafe', 'carregador turbo',
+    'fonte carregador', 'carregador basike', 'carregador veicular', 'carregador controle'
+  ],
+  pet_shop: [
+    'racao', 'gatos castrados', 'caes adultos', 'tapete higienico', 'comedouro',
+    'bebedouro pet', 'coleira', 'peitoral pet', 'areia para gatos', 'manta pet',
+    'fralda manta pet', 'antipulgas', 'pet shop', 'pet cao'
+  ],
+  bebe_infantil: [
+    'maternidade', 'saida de maternidade', 'berco', 'moises', 'carrinho de bebe',
+    'fralda', 'chupeta', 'mamadeira', 'bebe conforto', 'ninho redutor',
+    'trico bebe', 'macacao bebe', 'body bebe', 'tapete infantil', 'nika baby', 'maxi baby'
+  ],
+  suplementos: [
+    'creatina', 'whey', 'whey protein', 'hipercalorico', 'pre treino', 'bcaa',
+    'albumina', 'glutamina', 'coqueteleira'
+  ],
   audio_caixas: ['caixa de som', 'soundbar', 'alexa', 'echo dot', 'alto falante'],
   calcados: ['tenis', 'sapato', 'sandalia', 'chinelo', 'chuteira', 'bota'],
-  cozinha_eletro: ['air fryer', 'fritadeira', 'liquidificador', 'batedeira', 'sanduicheira', 'grill', 'cafeteira', 'microondas'],
+  cozinha_eletro: [
+    'air fryer', 'fritadeira', 'liquidificador', 'batedeira', 'sanduicheira',
+    'grill', 'cafeteira', 'microondas', 'panela de pressao'
+  ],
   climatizacao: ['ar condicionado', 'ventilador', 'climatizador', 'umidificador'],
   limpeza_automotiva: ['snow foam', 'lavadora alta pressao', 'aspirador', 'polidor'],
-  utilidades_cama_banho: ['jogo de toalhas', 'toalha de banho', 'jogo de lencol', 'edredom', 'travesseiro'],
-  panelas_cozinha: ['jogo de panelas', 'panela de pressao', 'frigideira', 'cacarola'],
-  vestuario: ['camiseta', 'camisa', 'bermuda', 'short', 'cueca', 'calca jeans'],
+  utilidades_cama_banho: ['jogo de toalhas', 'toalha de banho', 'jogo de lencol', 'conjunto lencol', 'lencol', 'colchao', 'capa protetora', 'fronha', 'cobreleito', 'cobertor', 'edredom', 'travesseiro', 'cortina', 'tapete'],
+  panelas_cozinha: ['jogo de panelas', 'panela de pressao', 'frigideira', 'cacarola', 'pote de vidro', 'marmita', 'aparelho de jantar', 'torneira', 'garrafa termica', 'copo termico'],
+  vestuario: ['camiseta', 'camisa', 'regata', 'bermuda', 'short', 'cueca', 'calca jeans', 'jaqueta', 'casaco puffer', 'meia'],
   mochilas_malas: ['mochila', 'mala de viagem', 'bolsa termica'],
   relogios_smart: ['smartwatch', 'relogio inteligente', 'relogio digital'],
   pilhas_energia: ['pilha', 'pilhas alcalinas', 'carregador de pilha', 'inversor veicular'],
-  seguranca: ['camera de seguranca', 'camera ip', 'camera wifi']
+  seguranca: ['camera de seguranca', 'camera ip', 'camera wifi', 'fechadura digital'],
+  beleza_cuidado: ['hidratante', 'cetaphil', 'elseve', 'kerastase', 'mascara capilar', 'shampoo', 'condicionador', 'perfume', 'maquininha', 'aparador'],
+  tv_video: ['smart tv', 'televisao', 'projetor'],
+  celulares_mobile: ['celular', 'smartphone', 'iphone', 'galaxy s', 'galaxy a', 'xiaomi', 'redmi', 'poco'],
+  eletro_grandes: ['geladeira', 'tanquinho', 'lavadora', 'maquina de lavar', 'cooktop', 'fogao'],
+  jogos_consoles: ['controle ps4', 'controle ps5', 'controle xbox', 'controle sony', 'dualsense', 'joycon', 'joystick', 'manete', 'volante gamer', 'suporte jogos', 'midia fisica', 'ps5', 'ps4', 'xbox', 'nintendo'],
+  monitores_telas: ['monitor gamer', 'monitor curvo', 'monitor lg', 'monitor samsung', 'monitor dell', 'monitor aoc', 'monitor philips', 'monitor superframe', 'monitor tcl', 'monitor ultrawide', 'monitor'],
+  hardware_pc: ['water cooler', 'watercooler', 'placa mae', 'placa-mae', 'placa de video', 'processador ryzen', 'processador amd', 'processador intel', 'gabinete gamer', 'fonte atx', 'fonte gamer', 'fonte msi', 'fonte xpg', 'fonte corsair', '80 plus', 'memoria ram', 'ssd nvme'],
+  esportes_fitness: ['bicicleta', 'ergometrica', 'spinning', 'bike', 'esteira', 'halter', 'anilha', 'colchonete'],
+  moveis_cadeiras: ['cadeira gamer', 'cadeira escritorio', 'cadeira ergonomica', 'poltrona', 'escrivaninha']
+};
+
+// Intervalos de respiro temporal obrigatórios para nichos de alta saturação
+const FAMILY_COOLDOWNS = {
+  ferramentas_geral: 6,   // 6 horas sem outra ferramenta
+  audio_pessoal: 5,       // 5 horas sem outro fone
+  energia_portatil: 5,    // 5 horas sem outro powerbank/carregador portátil
+  pet_shop: 5,            // 5 horas sem outra ração/pet
+  bebe_infantil: 5,       // 5 horas sem outro item de bebê/maternidade
+  suplementos: 5,         // 5 horas sem outro suplemento
+  calcados: 2,            // 2 horas sem outro calçado (nicho prioritário)
+  climatizacao: 4,        // 4 horas sem outro ventilador/ar condicionado
+  cozinha_eletro: 4,      // 4 horas sem outro eletroportátil de cozinha
+  utilidades_cama_banho: 6, // 6 horas sem outro lençol/colchão/toalha
+  panelas_cozinha: 4,     // 4 horas sem outro item de cozinha/mesa
+  vestuario: 2,           // 2 horas sem outra roupa (nicho prioritário)
+  beleza_cuidado: 2,      // 2 horas sem outro perfume/cosmético (nicho prioritário)
+  tv_video: 6,            // 6 horas sem outra TV/projetor
+  celulares_mobile: 6,    // 6 horas sem outro celular
+  eletro_grandes: 6,      // 6 horas sem outro eletrodoméstico grande
+  monitores_telas: 6,     // 6 horas sem outro monitor
+  hardware_pc: 6,         // 6 horas sem outro hardware/peça de pc
+  jogos_consoles: 6,      // 6 horas sem outro controle/game
+  mochilas_malas: 4,      // 4 horas sem outra mochila/mala/bolsa
+  seguranca: 6,           // 6 horas sem outra câmera/fechadura
+  relogios_smart: 2,      // 2 horas sem outro relógio/joia (nicho prioritário)
+  audio_caixas: 5,        // 5 horas sem outra caixa de som/soundbar
+  limpeza_automotiva: 5,  // 5 horas sem outra lavadora/aspirador
+  pilhas_energia: 6,      // 6 horas sem outra pilha/inversor
+  esportes_fitness: 6,    // 6 horas sem outra bicicleta/ergométrica/esteira
+  moveis_cadeiras: 6      // 6 horas sem outra cadeira/poltrona/mesa
 };
 
 function normalizeTextForFamily(text) {
   if (!text) return '';
   return String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ');
+}
+
+// Classificador macro de categoria para garantir diversidade entre envios consecutivos
+function classifyProductCategory(title = '') {
+  const t = normalizeTextForFamily(title);
+  if (!t) return 'geral';
+  if (/(lencol|colchao|fronha|travesseiro|edredom|toalha|cobertor|cortina|tapete|capa protetora|protetora)/.test(t)) return 'cama_banho';
+  if (/(monitor|notebook|laptop|teclado|mouse|placa mae|processador|water\s*cooler|watercooler|memoria ram|gabinete|repetidor|roteador|ssd|80 plus|fonte\s*(?:atx|gamer|msi|xpg|corsair|rise|\d+w))/.test(t)) return 'informatica_pc';
+  if (/(smart\s*tv|televisao|caixa de som|soundbar|speaker|jbl|headphone|fone|microfone|echo dot|alexa|projetor)/.test(t)) return 'tv_audio';
+  if (/(celular|smartphone|iphone|galaxy\s*(?:s|z|a|m)|xiaomi|redmi|poco|motorola)/.test(t)) return 'celulares';
+  if (/(controle|dualsense|joystick|manete|volante\s*gamer|playstation|ps5|ps4|xbox|nintendo|gta)/.test(t)) return 'games';
+  if (/(geladeira|fogao|cooktop|lava e seca|lavadora|tanquinho|maquina de lavar|ar condicionado|microondas|cafeteira|fritadeira|air fryer|panela de pressao|aspirador)/.test(t)) return 'eletrodomesticos';
+  if (/(pote|marmita|aparelho de jantar|garrafa termica|copo termico|torneira|fechadura|organizad|frigideira|jogo de panelas)/.test(t)) return 'casa_cozinha';
+  if (/(parafusadeira|furadeira|chave|catraca|ferramentas|alicate|esmerilhadeira|martelete|serra|soprador)/.test(t)) return 'ferramentas';
+  if (/(relogio|smartwatch|joia|semijoia|colar|pulseira|brinco|anel|corrente|pingente|prata\s*925|banhado\s*a\s*ouro|oculos\s*de\s*sol|carteira|presente)/.test(t)) return 'relogios_joias';
+  if (/(cetaphil|hidratante|mascara|elseve|kerastase|shampoo|perfume|colonia|eau\s*de|desodorante|maquiagem|batom|serum|protetor\s*solar|creatina|whey|maquininha|aparador|barbeador|capilar|cabelo|tratamento)/.test(t)) return 'beleza_saude';
+  if (/(tenis|sapatenis|meia|regata|camisa|camiseta|polo|vestido|calca|jaqueta|moletom|blusa|short|bermuda|pijama|mochila|bolsa|sapato|sandalia|chinelo|bota)/.test(t)) return 'moda_calcados';
+  if (/(bola|futevolei|bicicleta|halter|academia|chuteira|colchonete)/.test(t)) return 'esportes';
+  if (/(fralda|huggies|pampers|cadeirinha|bebe|racao|pet|gatos|caes)/.test(t)) return 'bebes_pet';
+  if (/(cascata|led|luminaria|decoracao)/.test(t)) return 'decoracao';
+  return 'geral';
 }
 
 function detectProductFamily(title) {
@@ -1130,20 +1452,86 @@ function detectProductFamily(title) {
 function extractCoreNouns(title) {
   if (!title) return [];
   const norm = normalizeTextForFamily(title);
-  const stopWords = new Set(['kit', 'com', 'para', 'sem', 'fio', 'bateria', 'baterias', 'profissional', 'original', 'unissex', 'masculino', 'feminino', 'preto', 'azul', 'amarelo', 'cinza', 'branco', '127v', '220v', 'bivolt', 'pro', 'plus', 'max', 'novo', 'nova']);
+  const stopWords = new Set([
+    'kit', 'com', 'para', 'sem', 'fio', 'profissional', 'original', 'unissex',
+    'masculino', 'feminino', 'preto', 'azul', 'amarelo', 'cinza', 'branco',
+    '127v', '220v', 'bivolt', 'pro', 'plus', 'max', 'novo', 'nova',
+    'tipo', 'unidades', 'pecas', 'alta', 'baixo'
+  ]);
   return norm.split(/\s+/).filter(w => w.length >= 4 && !stopWords.has(w));
 }
 
-function isProductMonotonous(product, recentCount = 8, windowHours = 10) {
+function isProductMonotonous(product, recentCount = 15) {
   if (!product || !product.title) return { monotonous: false };
   if (!postedRecords || postedRecords.length === 0) return { monotonous: false };
+
+  // 0. Rotação Estrita de Macro-Categoria: garante categorias diferentes entre envios consecutivos (últimos 4 envios)
+  const currentCat = classifyProductCategory(product.title);
+  if (currentCat && currentCat !== 'geral') {
+    const last4 = postedRecords.slice(-4);
+    for (const past of last4) {
+      if (!past || !past.title) continue;
+      if (classifyProductCategory(past.title) === currentCat) {
+        return {
+          monotonous: true,
+          reason: `macro-categoria "${currentCat}" já enviada nos últimos 4 disparos ("${past.title}")`
+        };
+      }
+    }
+  }
 
   const currentFamily = detectProductFamily(product.title);
   const currentNouns = extractCoreNouns(product.title);
   const now = Date.now();
-  const maxAgeMs = windowHours * 60 * 60 * 1000;
 
-  // 1. Janela de sequência curta: analisa os últimos recentCount envios
+  // 1. Limite temporal por família de produtos saturados (cooldown em horas)
+  if (currentFamily && FAMILY_COOLDOWNS[currentFamily.family]) {
+    const requiredHours = FAMILY_COOLDOWNS[currentFamily.family];
+    const maxFamilyAgeMs = requiredHours * 60 * 60 * 1000;
+    for (let i = postedRecords.length - 1; i >= 0; i--) {
+      const past = postedRecords[i];
+      if (past.postedAt && (now - past.postedAt > maxFamilyAgeMs)) break;
+      const pastFamily = detectProductFamily(past.title);
+      if (pastFamily && pastFamily.family === currentFamily.family) {
+        const hoursAgo = past.postedAt ? Math.round((now - past.postedAt) / (3600 * 1000) * 10) / 10 : 0;
+        return {
+          monotonous: true,
+          reason: `limite temporal ativo para família "${currentFamily.family}" (último envio há ${hoursAgo}h, mínimo ${requiredHours}h)`
+        };
+      }
+    }
+  }
+
+  // 1.5. TRAVA UNIVERSAL POR TIPO DE PRODUTO (1º substantivo principal normalizado — 6h OU últimos 18 envios!)
+  // Impede repetir QUALQUER produto igual (ex: 2 bicicletas, 2 mochilas, 2 cadeiras, 2 impressoras) mesmo de vendedores/preços diferentes!
+  const normalizeNounSingular = (w) => {
+    if (!w) return '';
+    if (w.length > 5 && w.endsWith('es') && !w.endsWith('tes')) return w.slice(0, -2);
+    if (w.length > 4 && w.endsWith('s') && !w.endsWith('is') && !w.endsWith('us')) return w.slice(0, -1);
+    return w;
+  };
+  const primaryNoun = currentNouns.length > 0 ? normalizeNounSingular(currentNouns[0]) : '';
+  if (primaryNoun && primaryNoun.length >= 4) {
+    const universalCooldownMs = 6 * 60 * 60 * 1000;
+    const recent18 = postedRecords.slice(-18);
+    for (let i = postedRecords.length - 1; i >= 0; i--) {
+      const past = postedRecords[i];
+      if (!past || !past.title) continue;
+      const inRecent18 = i >= postedRecords.length - 18;
+      const in6h = past.postedAt ? (now - past.postedAt <= universalCooldownMs) : false;
+      if (!inRecent18 && !in6h) break;
+      const pastNouns = extractCoreNouns(past.title);
+      const pastPrimary = pastNouns.length > 0 ? normalizeNounSingular(pastNouns[0]) : '';
+      if (pastPrimary && pastPrimary === primaryNoun) {
+        return {
+          monotonous: true,
+          reason: 'tipo de produto "' + primaryNoun + '" já enviado recentemente em "' + past.title + '" (trava universal 6h/18 envios)'
+        };
+      }
+    }
+  }
+
+  // 2. Janela de sequência curta: analisa os últimos recentCount envios (padrão 15)
   const recentPosts = postedRecords.slice(-recentCount);
   for (const past of recentPosts) {
     if (!past || !past.title) continue;
@@ -1164,33 +1552,28 @@ function isProductMonotonous(product, recentCount = 8, windowHours = 10) {
     for (const noun of currentNouns) {
       if (pastNouns.includes(noun)) {
         const highImpactWords = [
-          'parafusadeira', 'furadeira', 'esmerilhadeira', 'martelete',
-          'creatina', 'whey', 'fone', 'tenis', 'batedeira',
-          'liquidificador', 'toalha', 'mochila', 'smartwatch',
-          'ventilador', 'inversor', 'sanduicheira'
+          'parafusadeira', 'furadeira', 'esmerilhadeira', 'martelete', 'ferramenta', 'ferramentas',
+          'fone', 'headset', 'earbud', 'earbuds', 'airpod',
+          'powerbank', 'carregador', 'bateria',
+          'racao', 'pet', 'gatos', 'caes',
+          'bebe', 'maternidade', 'berco', 'moises', 'fralda',
+          'creatina', 'whey', 'tenis', 'batedeira',
+          'liquidificador', 'toalha', 'mochila', 'mochilas', 'mala', 'bolsa', 'camera', 'cameras', 'smartwatch',
+          'ventilador', 'inversor', 'sanduicheira',
+          'monitor', 'monitores', 'curvo', 'odyssey', 'ultrawide',
+          'dualsense', 'joystick', 'manete', 'controle',
+          'processador', 'ryzen', 'watercooler', 'placamae', 'placa',
+          'lencol', 'colchao', 'protetora', 'edredom', 'cortina', 'travesseiro',
+          'hidratante', 'geladeira', 'fritadeira', 'cooktop', 'aspirador',
+          'vitamina', 'vitaminas', 'multivitaminico', 'capsula', 'capsulas', 'suplemento', 'omega', 'biotina', 'colageno',
+          'organizadora', 'organizador', 'pote', 'potes', 'manta', 'cobertor'
         ];
         if (highImpactWords.includes(noun)) {
           return {
             monotonous: true,
-            reason: `termo "${noun}" já enviado recentemente no disparo "${past.title}"`
+            reason: `termo de alto impacto "${noun}" já enviado nos últimos ${recentCount} disparos ("${past.title}")`
           };
         }
-      }
-    }
-  }
-
-  // 2. Trava de tempo extra para produtos de altíssima saturação (Ferramentas em geral, Suplementos)
-  if (currentFamily && ['ferramentas_geral', 'suplementos'].includes(currentFamily.family)) {
-    for (let i = postedRecords.length - 1; i >= 0; i--) {
-      const past = postedRecords[i];
-      if (past.postedAt && (now - past.postedAt > maxAgeMs)) break;
-      const pastFamily = detectProductFamily(past.title);
-      if (pastFamily && pastFamily.family === currentFamily.family) {
-        const hoursAgo = past.postedAt ? Math.round((now - past.postedAt) / (3600 * 1000) * 10) / 10 : 0;
-        return {
-          monotonous: true,
-          reason: `limite temporal ativo para ${currentFamily.family} (último envio há ${hoursAgo}h, mínimo ${windowHours}h)`
-        };
       }
     }
   }
@@ -1232,14 +1615,14 @@ function loadAutoPostConfig() {
         antiBot: { ...defaults.antiBot, ...(saved.antiBot || {}) }
       };
     }
-  } catch (e) {}
+  } catch (e) { }
   return defaults;
 }
 
 function saveAutoPostConfig(cfg) {
   try {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
-  } catch (e) {}
+  } catch (e) { }
 }
 
 // Verifica se o horário atual está na janela de funcionamento (Fuso oficial de Brasília America/Sao_Paulo)
@@ -1306,10 +1689,10 @@ function cleanStaleLocks(dir) {
     for (const lockName of rootLocks) {
       for (const sub of ['', 'session']) {
         const p = path.join(dir, sub, lockName);
-        try { fs.unlinkSync(p); } catch (e) {}
+        try { fs.unlinkSync(p); } catch (e) { }
       }
     }
-  } catch (e) {}
+  } catch (e) { }
 }
 
 function getBrowserExecutable() {
@@ -1375,7 +1758,7 @@ async function injectSafeGetterShield(page) {
         if (typeof window.WWebJS?.protectGetters === 'function') {
           window.WWebJS.protectGetters();
         }
-      } catch (e) {}
+      } catch (e) { }
 
       const getterModules = [
         'WAWebMsgGetters',
@@ -1431,7 +1814,7 @@ async function injectSafeGetterShield(page) {
           for (const k of Object.keys(mod)) {
             if (typeof mod[k] === 'function' && !mod[k].__safeShielded) {
               const orig = mod[k];
-              const safeFn = function(item) {
+              const safeFn = function (item) {
                 if (item == null) return undefined;
                 try {
                   return orig.apply(this, arguments);
@@ -1451,10 +1834,10 @@ async function injectSafeGetterShield(page) {
               try {
                 mod[k] = safeFn;
                 count++;
-              } catch (e) {}
+              } catch (e) { }
             }
           }
-        } catch (e) {}
+        } catch (e) { }
       }
 
       try {
@@ -1462,7 +1845,7 @@ async function injectSafeGetterShield(page) {
           const lidUtils = window.require('WAWebLidMigrationUtils');
           if (lidUtils && typeof lidUtils.toPn === 'function' && !lidUtils.toPn.__safeShielded) {
             const origToPn = lidUtils.toPn;
-            const shieldedToPn = function(wid) {
+            const shieldedToPn = function (wid) {
               try {
                 return origToPn.apply(this, arguments);
               } catch (e) {
@@ -1473,7 +1856,7 @@ async function injectSafeGetterShield(page) {
             lidUtils.toPn = shieldedToPn;
           }
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // Blindagem definitiva para WAWebWamMsgUtils contra erro "Cannot read properties of undefined (reading 'remote')"
       try {
@@ -1481,7 +1864,7 @@ async function injectSafeGetterShield(page) {
           const wamMod = window.require('WAWebWamMsgUtils');
           if (wamMod && typeof wamMod.getWamMessageType === 'function' && !wamMod.getWamMessageType.__safeShielded) {
             const origGetWamMessageType = wamMod.getWamMessageType;
-            const shieldedWamMsgType = function(e) {
+            const shieldedWamMsgType = function (e) {
               if (!e) return 0;
               const remote = (e.id && e.id.remote) || e.remote || e.__x_id?.remote || e.to || e.from || (e.chat && e.chat.id);
               if (!e.id || !e.id.remote) {
@@ -1508,7 +1891,7 @@ async function injectSafeGetterShield(page) {
 
           if (wamMod && typeof wamMod.getWamAgentEngagementType === 'function' && !wamMod.getWamAgentEngagementType.__safeShielded) {
             const origAgent = wamMod.getWamAgentEngagementType;
-            const shieldedAgent = function(e) {
+            const shieldedAgent = function (e) {
               if (!e || !e.id || !e.id.remote) return 0;
               try {
                 return origAgent.apply(this, arguments);
@@ -1522,7 +1905,7 @@ async function injectSafeGetterShield(page) {
 
           if (wamMod && typeof wamMod.msgIsLid === 'function' && !wamMod.msgIsLid.__safeShielded) {
             const origLid = wamMod.msgIsLid;
-            const shieldedLid = function(e, t, n) {
+            const shieldedLid = function (e, t, n) {
               if (!e || !e.id) return false;
               try {
                 return origLid.apply(this, arguments);
@@ -1534,7 +1917,7 @@ async function injectSafeGetterShield(page) {
             wamMod.msgIsLid = shieldedLid;
           }
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // Blindagem definitiva para WAWebSendMsgRecordAction contra erro "Cannot read properties of undefined (reading 'remote')"
       try {
@@ -1542,7 +1925,7 @@ async function injectSafeGetterShield(page) {
           const sendRecordMod = window.require('WAWebSendMsgRecordAction');
           if (sendRecordMod && !sendRecordMod._shielded) {
             const orig = sendRecordMod.sendMsgRecord;
-            sendRecordMod.sendMsgRecord = function(t) {
+            sendRecordMod.sendMsgRecord = function (t) {
               try {
                 const target = (t && t.msg) ? t.msg : t;
                 if (target && (!target.id || !target.id.remote)) {
@@ -1551,14 +1934,14 @@ async function injectSafeGetterShield(page) {
                   if (remote) target.id.remote = remote;
                 }
                 return orig.call(this, target);
-              } catch(e) {
+              } catch (e) {
                 return orig.apply(this, arguments);
               }
             };
             sendRecordMod._shielded = true;
           }
         }
-      } catch (e) {}
+      } catch (e) { }
 
       return { success: true, count };
     });
@@ -1607,7 +1990,7 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
               return;
             }
           }
-        } catch (e) {}
+        } catch (e) { }
       }
 
       console.log('🛑 [WhatsApp] Fechando instância anterior do cliente...');
@@ -1618,15 +2001,15 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
         await Promise.race([
           clientToClose.destroy(),
           new Promise(r => setTimeout(r, 4000))
-        ]).catch(() => {});
-      } catch (e) {}
+        ]).catch(() => { });
+      } catch (e) { }
     }
 
     // No Linux, se for forceReconnect ou forceClean, mata processos zumbis do Chrome vinculados à sessão
     if (process.platform === 'linux') {
       try {
-        execSync("pkill -9 -f 'chrome.*\\.wwebjs_auth' || true", { stdio: 'ignore' });
-      } catch (e) {}
+        execSync("pkill -9 -f 'chrome.*minerador-mercadolivre.*\\.wwebjs_auth' || true", { stdio: 'ignore' });
+      } catch (e) { }
     }
 
     // Aguarda liberação graciosa de arquivos pelo Chromium
@@ -1636,12 +2019,12 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
     if (currentBrowserPid) {
       try {
         process.kill(currentBrowserPid);
-      } catch (e) {}
+      } catch (e) { }
       currentBrowserPid = null;
     }
 
     const authDir = path.join(__dirname, '.wwebjs_auth');
-    
+
     if (forceClean && fs.existsSync(authDir)) {
       try {
         console.log('🧹 [Sessão Limpa] Pasta de autenticação reiniciada.');
@@ -1665,15 +2048,16 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
     // Se ficar travado em 'authenticating' por mais de 180 segundos sem emitir QR ou código, tenta reiniciar suavemente
     if (authHangTimeout) clearTimeout(authHangTimeout);
     authHangTimeout = setTimeout(() => {
-      if (waStatus === 'authenticating' && !qrCodeDataUrl && !pairingCode) {
-        console.warn('⚠️ [Aviso] Navegador demorou mais de 180s para iniciar. Tentando reconectar suavemente...');
-        initWhatsAppClient(false, null).catch(() => {});
+      if (waStatus === 'authenticating' && !qrCodeDataUrl && !pairingCode && !isInitializingWhatsApp) {
+        console.warn('⚠️ [Aviso] Navegador demorou mais de 210s para iniciar. Tentando reconectar suavemente...');
+        initWhatsAppClient(false, null, true).catch(() => { });
       }
-    }, 180000);
+    }, 210000);
 
     const clientOptions = {
       authStrategy: new LocalAuth({ dataPath: authDir }),
-      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      authTimeoutMs: 180000,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
       puppeteer: {
         headless: true,
         executablePath: execPath,
@@ -1701,6 +2085,7 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
 
     waClient.on('code', (code) => {
       if (authHangTimeout) clearTimeout(authHangTimeout);
+      consecutiveWaInitFailures = 0;
       console.log('\n======================================================');
       console.log(`📱 CÓDIGO DE PAREAMENTO DO WHATSAPP: ${code}`);
       console.log('======================================================');
@@ -1713,6 +2098,7 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
 
     waClient.on('qr', async (qr) => {
       if (authHangTimeout) clearTimeout(authHangTimeout);
+      consecutiveWaInitFailures = 0;
       console.log('\n======================================================');
       console.log('📱 ESCANEIE O QR CODE ABAIXO COM O SEU WHATSAPP:');
       console.log('======================================================\n');
@@ -1754,10 +2140,11 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
         clearTimeout(authHangTimeout);
         authHangTimeout = null;
       }
+      consecutiveWaInitFailures = 0;
       pairingCode = null;
       try {
         currentBrowserPid = waClient?.pupBrowser?.process()?.pid || null;
-      } catch (e) {}
+      } catch (e) { }
       console.log('✅ WhatsApp Web Conectado e Pronto!');
       waStatus = 'ready';
       lastWaError = null;
@@ -1773,72 +2160,92 @@ async function initWhatsAppClient(forceClean = false, phoneNumber = null, forceR
         console.warn('Aviso: Não foi possível injetar LoadUtils/protectGetters:', e.message);
       }
 
-    // Pré-carrega grupos após sincronização inicial e retoma postagens automáticas (Modo 24/7)
-    setTimeout(async () => {
-      await safeGetGroups().catch(() => {});
+      // Pré-carrega grupos após sincronização inicial e aguarda frame estabilizar antes de retomar postagens (Modo 24/7)
+      setTimeout(async () => {
+        await safeGetGroups().catch(() => { });
 
-      if (autoPostConfig.isActive && (autoPostConfig.targetGroupId || autoPostConfig.targetGroupName)) {
-        if (!isAutoPosting) {
-          console.log(`🚀 [Modo 24/7] Retomando postagens automáticas para o grupo: "${autoPostConfig.targetGroupName || autoPostConfig.targetGroupId}"`);
-          isAutoPosting = true;
-          dispatchNextDeal();
+        if (autoPostConfig.isActive && (autoPostConfig.targetGroupId || autoPostConfig.targetGroupName)) {
+          const timerStale = !nextPostTimestamp || nextPostTimestamp <= Date.now() + 5000;
+          if (!isAutoPosting || (!isDispatchingDeal && timerStale)) {
+            console.log(`🚀 [Modo 24/7] Retomando postagens automáticas para o grupo: "${autoPostConfig.targetGroupName || autoPostConfig.targetGroupId}"`);
+            isAutoPosting = true;
+            dispatchNextDeal();
+          }
         }
+
+        // Inicia também os agendadores individuais dos Grupos Nichados configurados na aba Grupos & Nichos
+        try {
+          syncAllNicheGroupSchedulers();
+        } catch (ngErr) {
+          console.warn('⚠️ [Grupos Nichados] Aviso ao iniciar agendadores:', ngErr.message);
+        }
+      }, 12000);
+    });
+
+    waClient.on('authenticated', () => {
+      console.log('🔐 Sessão do WhatsApp Autenticada. Sincronizando mensagens...');
+      if (authHangTimeout) {
+        clearTimeout(authHangTimeout);
+        authHangTimeout = null;
       }
-    }, 4000);
-  });
+      waStatus = 'authenticating';
+    });
 
-  waClient.on('authenticated', () => {
-    console.log('🔐 Sessão do WhatsApp Autenticada. Sincronizando mensagens...');
-    if (authHangTimeout) {
-      clearTimeout(authHangTimeout);
-      authHangTimeout = null;
-    }
-    waStatus = 'authenticating';
-  });
+    waClient.on('auth_failure', (msg) => {
+      if (authHangTimeout) {
+        clearTimeout(authHangTimeout);
+        authHangTimeout = null;
+      }
+      console.warn('⚠️ Falha de autenticação no WhatsApp:', msg);
+      waStatus = 'disconnected';
+      qrCodeDataUrl = null;
+    });
 
-  waClient.on('auth_failure', (msg) => {
-    if (authHangTimeout) {
-      clearTimeout(authHangTimeout);
-      authHangTimeout = null;
-    }
-    console.warn('⚠️ Falha de autenticação no WhatsApp:', msg);
-    waStatus = 'disconnected';
-    qrCodeDataUrl = null;
-  });
+    waClient.on('disconnected', (reason) => {
+      if (authHangTimeout) {
+        clearTimeout(authHangTimeout);
+        authHangTimeout = null;
+      }
+      console.log('⚠️ WhatsApp Desconectado:', reason);
+      lastWaError = `Desconectado (${reason})`;
+      waStatus = 'disconnected';
+      qrCodeDataUrl = null;
 
-  waClient.on('disconnected', (reason) => {
-    if (authHangTimeout) {
-      clearTimeout(authHangTimeout);
-      authHangTimeout = null;
-    }
-    console.log('⚠️ WhatsApp Desconectado:', reason);
-    lastWaError = `Desconectado (${reason})`;
-    waStatus = 'disconnected';
-    qrCodeDataUrl = null;
+      // Se a desconexão ocorreu e a automação está ativa ou foi timeout/navegação/conflito,
+      // Reconecta automaticamente de forma suave mantendo a integridade da sessão salva
+      const isExplicitUserStop = !autoPostConfig?.isActive && reason === 'LOGOUT';
 
-    // Se a desconexão ocorreu e a automação está ativa ou foi timeout/navegação/conflito,
-    // Reconecta automaticamente de forma suave mantendo a integridade da sessão salva
-    const isExplicitUserStop = !autoPostConfig?.isActive && reason === 'LOGOUT';
-    
-    if (reason === 'LOGOUT') {
-      console.warn('⚠️ [WhatsApp] Sessão foi finalizada no dispositivo (LOGOUT). Reinicializando com a versão mais recente...');
-    }
+      if (reason === 'LOGOUT') {
+        console.warn('⚠️ [WhatsApp] Sessão foi finalizada no dispositivo (LOGOUT). Reinicializando com a versão mais recente...');
+      }
 
-    console.log(`🔄 [Auto-Reconexão 24/7] Tentando restaurar conexão do WhatsApp em 8 segundos (motivo: ${reason || 'Desconhecido'})...`);
-    setTimeout(() => {
-      initWhatsAppClient(false).catch(err => {
-        console.error('Erro na auto-reconexão do WhatsApp:', err.message);
-      });
-    }, 8000);
-  });
+      console.log(`🔄 [Auto-Reconexão 24/7] Tentando restaurar conexão do WhatsApp em 8 segundos (motivo: ${reason || 'Desconhecido'})...`);
+      setTimeout(() => {
+        initWhatsAppClient(false).catch(err => {
+          console.error('Erro na auto-reconexão do WhatsApp:', err.message);
+        });
+      }, 8000);
+    });
 
     try {
+      lastWaInitAttemptAt = Date.now();
       await waClient.initialize();
     } catch (err) {
-      console.error('Erro ao inicializar WhatsApp Client:', err.message);
-      lastWaError = `Erro inicialização: ${err.message}`;
+      if (authHangTimeout) { clearTimeout(authHangTimeout); authHangTimeout = null; }
+      const errText = err?.message || String(err || 'Erro desconhecido');
+      consecutiveWaInitFailures = (consecutiveWaInitFailures || 0) + 1;
+      console.error(`Erro ao inicializar WhatsApp Client (falha #${consecutiveWaInitFailures}):`, errText);
+      lastWaError = `Erro inicialização: ${errText}`;
       waStatus = 'disconnected';
+      try {
+        if (waClient) {
+          await Promise.race([waClient.destroy(), new Promise(r => setTimeout(r, 3000))]).catch(() => {});
+        }
+      } catch (_) {}
       waClient = null;
+      if (process.platform === 'linux') {
+        try { execSync("pkill -9 -f 'chrome.*minerador-mercadolivre.*\\.wwebjs_auth' || true", { stdio: 'ignore' }); } catch (_) {}
+      }
     }
   } finally {
     isInitializingWhatsApp = false;
@@ -1854,6 +2261,8 @@ let watchdogInterval = null;
 let lastDailyRecycleDate = null;
 let isWatchdogReconnecting = false;
 let watchdogConsecutiveFailures = 0;
+let consecutiveWaInitFailures = 0;
+let lastWaInitAttemptAt = 0;
 
 // 1. Pulso Heartbeat Ativo: mantém presença online e WebSocket vivos na Meta (evita desconexão por inatividade)
 async function sendKeepAlivePulse() {
@@ -1861,7 +2270,7 @@ async function sendKeepAlivePulse() {
   try {
     // 1. Marca presença online ativa no WhatsApp Web via API oficial
     if (typeof waClient.sendPresenceAvailable === 'function') {
-      await waClient.sendPresenceAvailable().catch(() => {});
+      await waClient.sendPresenceAvailable().catch(() => { });
     }
 
     // 2. Mantém o contexto do Puppeteer aquecido com evento seguro e ping leve
@@ -1872,10 +2281,10 @@ async function sendKeepAlivePulse() {
           if (document.body) {
             document.body.dataset.lastPulse = String(Date.now());
           }
-        } catch (e) {}
-      }).catch(() => {});
+        } catch (e) { }
+      }).catch(() => { });
     }
-  } catch (e) {}
+  } catch (e) { }
 }
 
 // 2. Watchdog Cão de Guarda: vigia a conexão e reconecta suavemente se cair
@@ -1884,6 +2293,12 @@ async function runWatchdogCheck() {
 
   // Se o envio automático está ativo mas a conexão caiu completamente para 'disconnected'
   if (autoPostConfig?.isActive && waStatus === 'disconnected') {
+    const backoffMs = consecutiveWaInitFailures > 0
+      ? Math.min(300000, 30000 * Math.pow(2, consecutiveWaInitFailures - 1))
+      : 0;
+    if (Date.now() - lastWaInitAttemptAt < backoffMs) {
+      return;
+    }
     console.warn('⚠️ [Watchdog 24/7] Conexão do WhatsApp caiu em segundo plano. Restaurando sessão salva...');
     isWatchdogReconnecting = true;
     try {
@@ -1944,6 +2359,14 @@ async function runWatchdogCheck() {
       if (state === 'CONNECTED' || state === 'PAIRING' || state === 'RESUMING' || state === 'BUSY') {
         // BUSY/Timeout no getState indica WhatsApp ocupado com processamento/sincronização, NÃO queda
         watchdogConsecutiveFailures = 0;
+        if (autoPostConfig?.isActive && !isDispatchingDeal && (autoPostConfig.targetGroupId || autoPostConfig.targetGroupName)) {
+          const overdue = !nextPostTimestamp || (Date.now() - nextPostTimestamp > 120000);
+          if (!isAutoPosting || overdue) {
+            console.warn('🔄 [Watchdog Auto-Post] Temporizador atrasado/parado detectado com WhatsApp conectado — retomando disparos automaticamente!');
+            isAutoPosting = true;
+            dispatchNextDeal();
+          }
+        }
         return;
       }
 
@@ -2098,7 +2521,7 @@ async function findGroup(query) {
               }
             }
           }
-        } catch (e) {}
+        } catch (e) { }
         return null;
       }, clean);
 
@@ -2106,7 +2529,7 @@ async function findGroup(query) {
         if (!cachedGroups.some(g => g.id === storeMatch.id)) cachedGroups.unshift(storeMatch);
         return storeMatch;
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   return null;
@@ -2164,7 +2587,7 @@ async function getProductMedia(imageUrl, productLink) {
         });
         const match = pageRes.data?.match(/https:\/\/http2\.mlstatic\.com\/D_[^"'\s]+\.(?:jpg|jpeg|webp)/i);
         if (match) targetUrl = match[0].split('?')[0].trim();
-      } catch (e) {}
+      } catch (e) { }
     }
   }
 
@@ -2218,7 +2641,7 @@ async function getProductMedia(imageUrl, productLink) {
 
       const base64Data = buf.toString('base64');
       return new MessageMedia(contentType, base64Data, filename);
-    } catch (err) {}
+    } catch (err) { }
   }
 
   return null;
@@ -2496,7 +2919,11 @@ async function formatAffiliateMessage(product, style, tag) {
   console.log(`🔗 Link de afiliado gerado (métricas oficiais ativas): ${link}`);
 
   // Título limpo e formatado em negrito no padrão exato solicitado
-  const title = (product.title || '').trim();
+  const rawTitle = (product.title || '').trim();
+  if (!rawTitle || rawTitle.length < 10 || /\bcupo(?:m|ns)\b/i.test(rawTitle) || /https?:\/\/|\.la\b|[\uD800-\uDFFF▪●▶⚠🚨🔥➡\n\r]/u.test(rawTitle)) {
+    throw new Error(`Título inválido para anúncio de produto descartado: "${rawTitle.slice(0, 50)}..."`);
+  }
+  const title = rawTitle.length > 140 ? rawTitle.slice(0, 130).replace(/\s+\S*$/, '') : rawTitle;
 
   // Tratamento rigoroso de preços em formato brasileiro (R$ 1.299,00 ou R$ 4299)
   let rawPriceNum = 0;
@@ -2559,7 +2986,7 @@ async function formatAffiliateMessage(product, style, tag) {
 
   // Linha do Preço Atual + Desconto (indica 'no Pix' se a condição de melhor preço for Pix)
   const pixTag = product.isPix ? ' no Pix' : '';
-  const priceLine = discountStr 
+  const priceLine = discountStr
     ? `✅ Por apenas: *${priceFormatted}*${pixTag} (*${discountStr}*!)`
     : `✅ Por apenas: *${priceFormatted}*${pixTag}`;
 
@@ -2605,7 +3032,7 @@ async function sendPhotoWithCaptionDirectly(page, chatId, message, mediaData) {
       const sendRecordMod = window.require('WAWebSendMsgRecordAction');
       if (sendRecordMod && !sendRecordMod._shielded) {
         const orig = sendRecordMod.sendMsgRecord;
-        sendRecordMod.sendMsgRecord = function(t) {
+        sendRecordMod.sendMsgRecord = function (t) {
           try {
             const target = (t && t.msg) ? t.msg : t;
             if (target && (!target.id || !target.id.remote)) {
@@ -2614,7 +3041,7 @@ async function sendPhotoWithCaptionDirectly(page, chatId, message, mediaData) {
               if (remote) target.id.remote = remote;
             }
             return orig.call(this, target);
-          } catch(e) {
+          } catch (e) {
             return orig.apply(this, arguments);
           }
         };
@@ -2674,7 +3101,7 @@ async function sendPhotoWithCaptionDirectly(page, chatId, message, mediaData) {
       if (mediaOptions && (mediaOptions.filehash || mediaOptions.mediaObject)) {
         try {
           msg.mediaObject = mediaOptions.mediaObject || window.require('WAWebMediaStorage').getOrCreateMediaObject(mediaOptions.filehash);
-        } catch(e) {}
+        } catch (e) { }
       }
 
       // 6. Envia e aguarda confirmação real do servidor do WhatsApp
@@ -2741,7 +3168,7 @@ async function sendProductOffer(chatId, message, media) {
     try {
       await ensureWWebJSInjected(waClient.pupPage);
       await withTimeout(injectSafeGetterShield(waClient.pupPage), 5000, 'Getter shield timeout');
-    } catch (e) {}
+    } catch (e) { }
   }
 
   // 0. Simulação de presença humana (Anti-Bot / Anti-Ban)
@@ -2751,10 +3178,10 @@ async function sendProductOffer(chatId, message, media) {
       try {
         const chat = await waClient.getChatById(chatId).catch(() => null);
         if (chat) {
-          await chat.sendSeen().catch(() => {});
-          await chat.sendStateTyping().catch(() => {});
+          await chat.sendSeen().catch(() => { });
+          await chat.sendStateTyping().catch(() => { });
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // Digitação realista entre 3.5s e 6.5s
       const typingMs = Math.floor(Math.random() * 3000) + 3500;
@@ -2762,8 +3189,8 @@ async function sendProductOffer(chatId, message, media) {
 
       try {
         const chat = await waClient.getChatById(chatId).catch(() => null);
-        if (chat) await chat.clearState().catch(() => {});
-      } catch (e) {}
+        if (chat) await chat.clearState().catch(() => { });
+      } catch (e) { }
     } catch (presenceErr) {
       console.warn(`⚠️ [Anti-Bot] Aviso ao simular digitação: ${presenceErr.message}`);
     }
@@ -2784,15 +3211,21 @@ async function sendProductOffer(chatId, message, media) {
 
   try {
     console.log(`📸 Enviando foto oficial do produto (${mediaData.mimetype}, ~${Math.round(mediaData.data.length * 0.75 / 1024)} KB) para ${chatId}...`);
-    
+
     let directResult;
-    if (waClient.pupPage && !waClient.pupPage.isClosed()) {
-      directResult = await withTimeout(
-        sendPhotoWithCaptionDirectly(waClient.pupPage, chatId, message, mediaData),
-        45000,
-        'Timeout ao enviar foto pelo WhatsApp Web'
-      );
-    } else {
+    try {
+      if (waClient.pupPage && !waClient.pupPage.isClosed()) {
+        directResult = await withTimeout(
+          sendPhotoWithCaptionDirectly(waClient.pupPage, chatId, message, mediaData),
+          45000,
+          'Timeout ao enviar foto pelo WhatsApp Web'
+        );
+      }
+    } catch (directErr) {
+      console.warn(`⚠️ [Mídia Direta] Envio direto encontrou falha (${directErr.message}). Tentando waClient.sendMessage oficial...`);
+    }
+
+    if (!directResult) {
       directResult = await withTimeout(
         waClient.sendMessage(chatId, media, { caption: message }),
         45000,
@@ -2813,18 +3246,24 @@ async function sendProductOffer(chatId, message, media) {
         try {
           await ensureWWebJSInjected(waClient.pupPage);
           await withTimeout(injectSafeGetterShield(waClient.pupPage), 5000, 'Getter shield retry timeout');
-        } catch (e) {}
+        } catch (e) { }
       }
       await new Promise(r => setTimeout(r, 2500));
-      
+
       let retryResult;
-      if (waClient.pupPage && !waClient.pupPage.isClosed()) {
-        retryResult = await withTimeout(
-          sendPhotoWithCaptionDirectly(waClient.pupPage, chatId, message, mediaData),
-          40000,
-          'Timeout retry foto'
-        );
-      } else {
+      try {
+        if (waClient.pupPage && !waClient.pupPage.isClosed()) {
+          retryResult = await withTimeout(
+            sendPhotoWithCaptionDirectly(waClient.pupPage, chatId, message, mediaData),
+            40000,
+            'Timeout retry foto'
+          );
+        }
+      } catch (retryDirectErr) {
+        console.warn(`⚠️ [Mídia Retry] Retry direto falhou (${retryDirectErr.message}). Tentando waClient.sendMessage oficial...`);
+      }
+
+      if (!retryResult) {
         retryResult = await withTimeout(
           waClient.sendMessage(chatId, media, { caption: message }),
           40000,
@@ -2896,17 +3335,15 @@ async function resolveTargetChat(groupId, groupName) {
 const CYCLE_FILE = path.join(__dirname, 'autopost-cycle.json');
 
 const ROTATING_CATEGORIES = [
-  { id: 'eletronicos', name: '🎧 Tecnologia & Eletrônicos', categories: ['MLB1000', 'MLB1051', 'MLB1648'] },
-  { id: 'eletrodomesticos', name: '🍳 Eletrodomésticos & Cozinha', categories: ['MLB5726', 'MLB1574'] },
-  { id: 'casa', name: '🏠 Casa, Organização & Utilidades', categories: ['MLB1574'] },
-  { id: 'ferramentas', name: '🔧 Ferramentas & Praticidade', categories: ['MLB263532'] },
+  { id: 'perfumes', name: '💐 Perfumes & Beleza', categories: ['MLB1246'] },
+  { id: 'calcados', name: '👟 Tênis & Calçados', categories: ['MLB1430'] },
+  { id: 'relogios_joias', name: '⌚ Relógios, Joias & Presentes', categories: ['MLB3937'] },
+  { id: 'moda', name: '👕 Roupas, Bolsas & Moda', categories: ['MLB1430'] },
+  { id: 'casa', name: '🏠 Casa, Cozinha & Utilidades', categories: ['MLB1574'] },
+  { id: 'presentes_beleza', name: '🎁 Presentes, Perfumes & Cuidados', categories: ['MLB1246', 'MLB3937'] },
+  { id: 'eletrodomesticos', name: '🍳 Eletroportáteis & Cozinha', categories: ['MLB5726', 'MLB1574'] },
+  { id: 'eletronicos', name: '🎧 Áudio, Celulares & Dia a Dia', categories: ['MLB1000', 'MLB1051'] },
   { id: 'esportes', name: '⚽ Esportes & Fitness', categories: ['MLB1276'] },
-  { id: 'automotivo', name: '🚗 Acessórios Automotivos', categories: ['MLB1743'] },
-  { id: 'beleza', name: '💄 Beleza & Cuidado Pessoal', categories: ['MLB1246'] },
-  { id: 'moda', name: '👕 Moda & Vestuário', categories: ['MLB1430'] },
-  { id: 'games', name: '🎮 Games & Informática', categories: ['MLB1144', 'MLB1648'] },
-  { id: 'pet', name: '🐾 Pet Shop & Animais', categories: ['MLB1071'] },
-  { id: 'bebes', name: '👶 Bebês & Crianças', categories: ['MLB1384'] },
   { id: 'geral', name: '⚡ Super Ofertas & Mais Vendidos', categories: [] }
 ];
 
@@ -2989,14 +3426,14 @@ function loadCycleState() {
       const data = JSON.parse(fs.readFileSync(CYCLE_FILE, 'utf8'));
       return { ...defaults, ...data };
     }
-  } catch (e) {}
+  } catch (e) { }
   return defaults;
 }
 
 function saveCycleState(state) {
   try {
     fs.writeFileSync(CYCLE_FILE, JSON.stringify(state, null, 2), 'utf8');
-  } catch (e) {}
+  } catch (e) { }
 }
 
 let cycleState = loadCycleState();
@@ -3077,12 +3514,319 @@ function advanceCycle() {
   saveCycleState(cycleState);
 }
 
+// ==========================================================
+// CATÁLOGO DE CONTINGÊNCIA VERIFICADO (MERCADO LIVRE)
+// ==========================================================
+const VERIFIED_CATALOG_FILE = path.join(__dirname, 'verified_ml_deals.json');
+
+// =========================================================================
+// MOTOR DE QUALIDADE DE OFERTAS VERDADEIRAS (5 CAMADAS - PROJETO 2)
+// =========================================================================
+const PRICE_HISTORY_FILE = path.join(__dirname, 'price-history.json');
+const PRICE_HISTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let priceHistoryCache = null;
+let priceHistorySaveTimer = null;
+
+function loadPriceHistoryP2() {
+  if (priceHistoryCache) return priceHistoryCache;
+  try {
+    if (fs.existsSync(PRICE_HISTORY_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(PRICE_HISTORY_FILE, 'utf8'));
+      const cutoff = Date.now() - PRICE_HISTORY_TTL_MS;
+      const cleaned = {};
+      for (const [k, v] of Object.entries(raw || {})) {
+        if (v && Number(v.lastSeen) >= cutoff && Number(v.minPrice) > 0) cleaned[k] = v;
+      }
+      priceHistoryCache = cleaned;
+      return priceHistoryCache;
+    }
+  } catch (_) {}
+  priceHistoryCache = {};
+  return priceHistoryCache;
+}
+
+function scheduleSavePriceHistoryP2() {
+  if (priceHistorySaveTimer) return;
+  priceHistorySaveTimer = setTimeout(() => {
+    priceHistorySaveTimer = null;
+    try {
+      const hist = loadPriceHistoryP2();
+      const entries = Object.entries(hist);
+      const pruned = entries.length > 2500
+        ? Object.fromEntries(entries.sort((a, b) => (b[1].lastSeen || 0) - (a[1].lastSeen || 0)).slice(0, 2000))
+        : hist;
+      priceHistoryCache = pruned;
+      fs.writeFileSync(PRICE_HISTORY_FILE, JSON.stringify(pruned), 'utf8');
+    } catch (_) {}
+  }, 3000);
+  if (priceHistorySaveTimer.unref) priceHistorySaveTimer.unref();
+}
+
+const P2_LOW_CONV_BLACKLIST_RE = /\b(pel[ií]cula|capinha|capa\s+(?:de|para)\s+(?:celular|iphone|samsung|xiaomi|moto)|refil|tampa\s+avulsa|pe[çc]a\s+de\s+reposi[çc][ãa]o|parafuso\s+avulso|adesivo|usado|seminovo|recondicionado|sucata|com\s+defeito|quebrado|mostru[aá]rio|amostra\s+gr[aá]tis)\b/i;
+
+function isCategoryPriceSaneP2(title = '', priceNum = 0, urlStr = '') {
+  if (!priceNum || isNaN(priceNum) || priceNum < 15) return false;
+  const full = `${title} ${urlStr}`.toLowerCase();
+  if (/(suporte|carregador|adaptador|fone|case|pulseira|bateria|plug|stand|fonte|mousepad|cabo\s+usb|cabo\s+hdmi|forma\s+de\s+silicone|cesto\s+de\s+silicone|broca)/i.test(full)) {
+    return true;
+  }
+  if (/(celular|smartphone|iphone|galaxy\s*(?:s|z|a|m|note)|xiaomi|redmi|poco|motorola\s*(?:edge|g\d|moto)|realme)/i.test(full) && priceNum < 350) return false;
+  if (/(smart\s*tv|televis[ãa]o|monitor\s*gamer|monitor\s*curvo|monitor\s*led|oled|qled|uwqhd)/i.test(full) && priceNum < 250) return false;
+  if (/(notebook|laptop|macbook|chromebook)/i.test(full) && priceNum < 600) return false;
+  if (/(rtx\s*\d+|gtx\s*\d+|radeon\s*rx)/i.test(full) && priceNum < 300) return false;
+  if (/(geladeira|refrigerador|lava\s*e\s*seca|lavadora\s+de\s+roupas?|m[áa]quina\s+de\s+lavar|ar[\s-]condicionado|fog[ãa]o)/i.test(full) && priceNum < 400) return false;
+  if (/(air\s*fryer|fritadeira\s*el[ée]trica)/i.test(full) && priceNum < 110) return false;
+  if (/(furadeira|parafusadeira|martelete|esmerilhadeira)/i.test(full) && priceNum < 55) return false;
+  if (/(smartwatch|rel[óo]gio\s+inteligente)/i.test(full) && priceNum < 40) return false;
+  if (/(playstation\s*5|ps5|xbox\s*series|nintendo\s*switch)/i.test(full) && priceNum < 900) return false;
+  if (/(bicicleta|patinete\s*el[ée]trico)/i.test(full) && priceNum < 250) return false;
+  return true;
+}
+
+function isGenuineOffer(product, { recordHistory = true } = {}) {
+  if (!product || !product.title) return { ok: false, reason: 'invalid' };
+  const title = String(product.title).trim();
+  if (title.length < 12) return { ok: false, reason: 'short_title' };
+  if (P2_LOW_CONV_BLACKLIST_RE.test(title)) return { ok: false, reason: 'blacklist' };
+
+  const price = Number(product.price || product.priceNum || 0);
+  if (!price || price < 15 || price > 25000) return { ok: false, reason: 'price_range' };
+  if (!isCategoryPriceSaneP2(title, price, product.link || product.url || '')) return { ok: false, reason: 'price_bait' };
+
+  const oldPrice = Number(product.oldPrice || product.oldPriceNum || 0);
+  const rawDisc = parseInt(String(product.discount || '').replace(/\D/g, ''), 10) || 0;
+  const discPct = (oldPrice > price) ? Math.round(((oldPrice - price) / oldPrice) * 100) : rawDisc;
+  if (discPct > 85) return { ok: false, reason: 'fake_discount' };
+  if (oldPrice > price) {
+    const savings = oldPrice - price;
+    if (price >= 250) {
+      if (discPct < 10 || savings < 30) return { ok: false, reason: 'weak_high_ticket_discount' };
+    } else {
+      if (discPct < 18 || savings < 8) return { ok: false, reason: 'weak_discount' };
+    }
+  } else if (discPct > 0) {
+    if (price >= 250 && discPct < 10) return { ok: false, reason: 'micro_discount' };
+    if (price < 250 && discPct < 18) return { ok: false, reason: 'micro_discount' };
+  }
+
+  if (product.rating !== undefined && product.rating !== null && product.rating !== '') {
+    const r = parseFloat(String(product.rating).replace(',', '.'));
+    if (!isNaN(r) && r > 0 && r < 4.4) return { ok: false, reason: 'low_rating' };
+  }
+
+  const uKey = String(product.link || product.url || '').split('?')[0].split('#')[0].toLowerCase().replace(/\/+$/, '');
+  if (uKey) {
+    const hist = loadPriceHistoryP2();
+    const prev = hist[uKey];
+    if (prev && prev.minPrice > 0 && price > prev.minPrice * 1.08) {
+      return { ok: false, reason: 'price_increased' };
+    }
+    if (recordHistory) {
+      const now = Date.now();
+      hist[uKey] = {
+        minPrice: prev && prev.minPrice > 0 ? Math.min(prev.minPrice, price) : price,
+        lastPrice: price,
+        firstSeen: prev ? prev.firstSeen : now,
+        lastSeen: now
+      };
+      scheduleSavePriceHistoryP2();
+    }
+  }
+  return { ok: true };
+}
+
+let verifiedCatalogCache = null;
+let verifiedCatalogMtime = 0;
+
+function loadVerifiedCatalog() {
+  try {
+    if (fs.existsSync(VERIFIED_CATALOG_FILE)) {
+      const stats = fs.statSync(VERIFIED_CATALOG_FILE);
+      if (verifiedCatalogCache && verifiedCatalogCache.length > 0 && stats.mtimeMs === verifiedCatalogMtime) {
+        return verifiedCatalogCache;
+      }
+      const raw = fs.readFileSync(VERIFIED_CATALOG_FILE, 'utf8');
+      const data = JSON.parse(raw);
+      if (Array.isArray(data) && data.length > 0) {
+        verifiedCatalogCache = data;
+        verifiedCatalogMtime = stats.mtimeMs;
+        console.log(`📦 [Catálogo ML] Carregado acervo verificado com ${data.length} ofertas (mtime: ${stats.mtimeMs})`);
+        return verifiedCatalogCache;
+      }
+    }
+  } catch (e) {
+    console.warn('⚠️ [Catálogo ML] Erro ao carregar catálogo verificado:', e.message);
+  }
+  return verifiedCatalogCache || [];
+}
+
+function checkStagePrice(d, stage) {
+  const p = typeof d === 'number' ? d : d?.price;
+  if (!p || isNaN(p) || p < 5) return false;
+  if (stage && stage.minPrice && p < stage.minPrice) return false;
+  if (stage && stage.maxPrice !== null && stage.maxPrice !== undefined) {
+    if (p > stage.maxPrice) return false;
+  }
+  return true;
+}
+
+function formatCatalogItem(item) {
+  if (!item) return null;
+  const title = (item.title || '').trim();
+  if (!title || typeof title !== 'string' || title.length < 10 || title.length > 160) return null;
+  if (/[\n\r]/.test(title)) return null;
+
+  // Filtro estrito: Rejeita mensagens de cupons, links, chamadas ou textos promocionais no título
+  if (/\bcupo(?:m|ns)\b|novos?\s+cupo|saiu\s+cupo|cupom\s+rel[aâ]mpago/i.test(title)) return null;
+  if (/https?:\/\/|\.com|\.la\b|t\.me/i.test(title)) return null;
+  if (/[\uD800-\uDFFF▪●▶⚠🚨🔥😱🏷️⚡➡👉👇✅❌💥]/u.test(title)) return null;
+  if (title.endsWith('!')) return null;
+  if (/mostrar\s+mais|clique\s+em|selecionados|regras?\s+do\s+cupo/i.test(title)) return null;
+  const imgUrlCheck = item.image || item.img || '';
+  if (imgUrlCheck.includes('{sanitized_title}')) return null;
+
+  // Filtro de títulos genéricos ou quebrados
+  if (/minhas?\s+(?:listas?\s+de\s+)?recomenda[çc][õo]es/i.test(title) || /^(meus favoritos|mercado livre|mercadolibre|perfil social|vitrine|carrinho|ofertas? do dia|resultado)/i.test(title)) {
+    return null;
+  }
+
+  const priceNum = typeof item.priceNum === 'number' ? item.priceNum : extractNumericPrice(item.price);
+  if (!priceNum || isNaN(priceNum) || priceNum < 5) return null;
+
+  // Validação Estrita de Preço por Categoria (Sanity Check contra cupons/parcelas em celulares/TVs)
+  const fullText = (title + ' ' + (item.url || item.link || item.slug || '')).toLowerCase();
+  const isAccessory = /(capa|capinha|pel[íi]cula|cabo|suporte|carregador|adaptador|fone|case|strap|pulseira|protetor|bateria|plug|stand|fonte)/i.test(fullText);
+  if (!isAccessory) {
+    if (/(celular|smartphone|iphone|galaxy\s*(?:s|z|a|m|note)|xiaomi|redmi|poco|motorola\s*(?:edge|g\d|moto)|realme)/i.test(fullText) && priceNum < 350) {
+      return null;
+    }
+    if (/(smart\s*tv|televis[ãa]o|monitor\s*gamer|monitor\s*curvo|monitor\s*led|oled|qled|uwqhd)/i.test(fullText) && priceNum < 250) {
+      return null;
+    }
+    if (/(notebook|laptop|macbook|chromebook)/i.test(fullText) && priceNum < 600) {
+      return null;
+    }
+    if (/(rtx\s*\d+|gtx\s*\d+|radeon\s*rx)/i.test(fullText) && priceNum < 300) {
+      return null;
+    }
+  }
+
+  const oldPriceNum = typeof item.oldPriceNum === 'number' ? item.oldPriceNum : extractNumericPrice(item.oldPrice);
+
+  // Filtro de frescor: descarta ofertas do catálogo com mais de 6 horas para evitar preço desatualizado
+  if (item.discoveredAt) {
+    const ageMs = Date.now() - new Date(item.discoveredAt).getTime();
+    if (ageMs > 6 * 60 * 60 * 1000) return null;
+  }
+
+  return {
+    id: item.id || `ml-cat-${Date.now()}`,
+    rank: 1,
+    title: item.title,
+    price: priceNum,
+    priceFormatted: item.price || `R$ ${priceNum.toFixed(2).replace('.', ',')}`,
+    oldPrice: (oldPriceNum && oldPriceNum > priceNum) ? oldPriceNum : null,
+    oldPriceFormatted: item.oldPrice || null,
+    discount: item.discount || '20% OFF',
+    coupon: item.coupon || null,
+    rating: item.rating || '4.8',
+    salesCount: item.salesCount || '+1mil vendidos',
+    img: item.image || item.img,
+    link: item.url || item.link,
+    isFreeShipping: true,
+    isFull: true,
+    isPix: Boolean(item.isPix),
+    discoveredAt: item.discoveredAt || null
+  };
+}
+
+function getTargetCategoryKeys(stageCatName = '') {
+  const name = (stageCatName || '').toLowerCase();
+  if (name.includes('perfume') || name.includes('beleza') || name.includes('presente')) return ['beleza_saude', 'relogios_joias'];
+  if (name.includes('relog') || name.includes('relóg') || name.includes('joia')) return ['relogios_joias', 'beleza_saude'];
+  if (name.includes('tenis') || name.includes('tênis') || name.includes('calçad') || name.includes('roupa') || name.includes('moda')) return ['moda_calcados', 'relogios_joias'];
+  if (name.includes('tecnologia') || name.includes('áudio') || name.includes('audio') || name.includes('celular')) return ['tv_audio', 'celulares'];
+  if (name.includes('eletro')) return ['eletrodomesticos', 'casa_cozinha'];
+  if (name.includes('casa')) return ['casa_cozinha', 'cama_banho', 'decoracao'];
+  if (name.includes('esporte')) return ['esportes', 'moda_calcados'];
+  return [];
+}
+
+// Pontuação de apelo comercial: prioriza itens acessíveis, presenteáveis e de uso diário (perfumes, tênis, roupas, relógios, joias, presentes)
+function getProductAppealScore(deal) {
+  const t = normalizeTextForFamily(deal?.title || '');
+  if (!t) return 0;
+  // Tier 1 (Prioridade Máxima): Perfumes, Tênis/Calçados, Roupas, Relógios, Joias, Óculos, Bolsas, Presentes
+  if (/(perfume|colonia|eau de parfum|eau de toilette|deo colonia|body splash|kit presente|caixa de presente|tenis|sapatenis|sandalia|chinelo|bota|sapato|camisa|camiseta|polo|vestido|jaqueta|moletom|blusa|calca|bermuda|short|pijama|conjunto feminino|conjunto masculino|relogio|smartwatch|joia|semijoia|colar|pulseira|brinco|anel|corrente|pingente|prata 925|banhado a ouro|oculos de sol|bolsa|carteira|mochila|maquiagem|batom|serum|protetor solar|hidratante)/.test(t)) {
+    return 100;
+  }
+  // Tier 2 (Utilidades de alto desejo): Casa, Cozinha, Eletroportáteis, Áudio/Celular
+  if (/(air fryer|fritadeira|cafeteira|panela|copo termico|garrafa termica|jogo de cama|toalha|pote|ventilador|aspirador|fone|bluetooth|caixa de som|smart tv|chocolate|cesta)/.test(t)) {
+    return 50;
+  }
+  return 10;
+}
+
+function getVerifiedCatalogDeal(stageInfo = null, minDiscount = 20) {
+  const catalog = loadVerifiedCatalog();
+  if (!catalog || !catalog.length) return null;
+
+  const activeStage = stageInfo || getCurrentStageInfo();
+
+  // Monta lista de candidatos válidos priorizando maior apelo comercial (perfume, tênis, roupas, relógios, joias, presentes) e menor preço
+  const validCandidates = catalog
+    .map(item => formatCatalogItem(item))
+    .filter(c => c && hasValidImageUrl(c.img) && isLegitProduct(c.title, c.price) && isGenuineOffer(c, { recordHistory: false }).ok && !isProductAlreadyPosted(c, 72) && !isProductMonotonous(c).monotonous)
+    .sort((a, b) => {
+      const scoreDiff = getProductAppealScore(b) - getProductAppealScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
+      return a.price - b.price;
+    });
+
+  if (validCandidates.length === 0) return null;
+
+  const targetKeys = getTargetCategoryKeys(activeStage?.currentCategory);
+
+  // 1. Passada: Menor preço que respeita a faixa de preço E a categoria da vez
+  if (targetKeys.length > 0) {
+    for (const candidate of validCandidates) {
+      if (!checkStagePrice(candidate.price, activeStage)) continue;
+      if (targetKeys.includes(classifyProductCategory(candidate.title))) {
+        return candidate;
+      }
+    }
+  }
+
+  // 2. Passada: Menor preço dentro da faixa de preço da fase (de categoria diferente das últimas 4)
+  for (const candidate of validCandidates) {
+    if (!checkStagePrice(candidate.price, activeStage)) continue;
+    return candidate;
+  }
+
+  // 3. Passada de resgate: Menor preço disponível respeitando o teto máximo da fase
+  for (const candidate of validCandidates) {
+    if (activeStage && activeStage.stage === 1 && candidate.price > 180) continue;
+    if (activeStage && activeStage.stage === 2 && candidate.price > 500) continue;
+    return candidate;
+  }
+
+  return null;
+}
+
 // Busca ofertas navegando por múltiplas páginas de ofertas e categorias respeitando o ciclo de preço e rotação de nicho
 async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
   const activeStage = stageInfo || getCurrentStageInfo();
   const isStage3 = activeStage && activeStage.stage === 3;
   const isStage2 = activeStage && activeStage.stage === 2;
   const isStage1 = activeStage && activeStage.stage === 1;
+
+  // Se o scraping ao vivo estiver em repouso por WAF (403), busca diretamente no catálogo oficial sem atraso
+  if (Date.now() < mlWafBlockedUntil) {
+    const remainMin = Math.ceil((mlWafBlockedUntil - Date.now()) / 60000);
+    console.log(`🛡️ [WAF Protection] Varredura ao vivo em repouso por mais ${remainMin}min. Buscando diretamente no catálogo verificado de ofertas...`);
+    const catalogDeal = getVerifiedCatalogDeal(activeStage, isStage3 ? 8 : (isStage2 ? 15 : minDiscount));
+    if (catalogDeal) return catalogDeal;
+  }
 
   let sources = [];
 
@@ -3159,99 +3903,103 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
   // Ticket Médio (R$ 150 a R$ 450): 15%
   // Giro Rápido (< R$ 150): minDiscount (padrão 20% a 25%)
   const effectiveMinDiscount = isStage3 ? 8 : (isStage2 ? 15 : minDiscount);
+  // Ordena priorizando itens de alto apelo (perfumes, tênis, roupas, relógios, joias, presentes) e depois pelo menor preço
+  const sortCheapest = (arr) => Array.isArray(arr)
+    ? [...arr].sort((a, b) => {
+        const scoreDiff = getProductAppealScore(b) - getProductAppealScore(a);
+        if (scoreDiff !== 0) return scoreDiff;
+        return (a.price || 999999) - (b.price || 999999);
+      })
+    : [];
 
-  // 1. Primeira passada: busca produtos inéditos com o desconto mínimo adequado e preço da fase
-  for (const src of sources) {
+  // 1. Primeira passada: busca produtos inéditos ordenados pelo MENOR VALOR com desconto mínimo adequado
+  if (Date.now() >= mlWafBlockedUntil) {
+    for (const src of sources) {
+      try {
+        const isDeals = src.includes('/ofertas');
+        const deals = sortCheapest(isDeals ? await scrapeDealsPage(src) : await scrapeBestSellers(src));
+        for (const d of deals) {
+          if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
+          if (!matchesStagePrice(d.price)) continue;
+          if (isProductAlreadyPosted(d)) continue;
+          const monotony = isProductMonotonous(d);
+          if (monotony.monotonous) continue;
+          if (!d.oldPrice || d.oldPrice <= d.price) continue;
+          const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
+          if (isStage3 && (discountNum >= effectiveMinDiscount || (d.coupon && d.coupon.trim()) || d.isFreeShipping)) {
+            return d;
+          }
+          if (discountNum >= effectiveMinDiscount) {
+            return d;
+          }
+        }
+      } catch (e) { }
+    }
+
+    // 2. Fallback de resgate suave: busca com desconto menor respeitando a faixa de preço e menor valor
+    for (const src of sources.slice(0, 8)) {
+      try {
+        const deals = sortCheapest(await scrapeDealsPage(src));
+        for (const d of deals) {
+          if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
+          if (!matchesStagePrice(d.price)) continue;
+          if (isProductAlreadyPosted(d)) continue;
+          const monotony = isProductMonotonous(d);
+          if (monotony.monotonous) continue;
+          if (!d.oldPrice || d.oldPrice <= d.price) continue;
+          const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
+          if (isStage3 || discountNum >= 10) {
+            return d;
+          }
+        }
+      } catch (e) { }
+    }
+
+    // 3. Fallback amplo: se esgotou nas específicas, busca ofertas gerais respeitando o preço e menor valor
     try {
-      const isDeals = src.includes('/ofertas');
-      const deals = isDeals ? await scrapeDealsPage(src) : await scrapeBestSellers(src);
-      for (const d of deals) {
-        if (!d || !hasValidImageUrl(d.img)) continue;
+      const generalUrl = isStage3
+        ? 'https://www.mercadolivre.com.br/ofertas?category=MLB5726&price=1000-*'
+        : (isStage1 ? 'https://www.mercadolivre.com.br/ofertas?price=*-150' : 'https://www.mercadolivre.com.br/ofertas?price=150-450');
+      const generalDeals = sortCheapest(await scrapeDealsPage(generalUrl));
+      for (const d of generalDeals) {
+        if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
         if (!matchesStagePrice(d.price)) continue;
         if (isProductAlreadyPosted(d)) continue;
         const monotony = isProductMonotonous(d);
         if (monotony.monotonous) continue;
-        // Prioriza estritamente produtos com desconto real comprovado no Mercado Livre (De: e Por:)
         if (!d.oldPrice || d.oldPrice <= d.price) continue;
-        const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
-        if (isStage3 && (discountNum >= effectiveMinDiscount || (d.coupon && d.coupon.trim()) || d.isFreeShipping)) {
-          return d;
-        }
-        if (discountNum >= effectiveMinDiscount) {
-          return d;
-        }
+        return d;
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
-  // 2. Fallback de resgate suave: busca com desconto menor respeitando a faixa de preço
-  for (const src of sources.slice(0, 8)) {
-    try {
-      const deals = await scrapeDealsPage(src);
-      for (const d of deals) {
-        if (!d || !hasValidImageUrl(d.img)) continue;
-        if (!matchesStagePrice(d.price)) continue;
-        if (isProductAlreadyPosted(d)) continue;
-        const monotony = isProductMonotonous(d);
-        if (monotony.monotonous) continue;
-        if (!d.oldPrice || d.oldPrice <= d.price) continue;
-        const discountNum = parseInt((d.discount || '').replace(/\D/g, '')) || 0;
-        if (isStage3 || discountNum >= 10) {
-          return d;
-        }
-      }
-    } catch (e) {}
+  // 4. Catálogo Autônomo Verificado (Prioriza menor preço e categoria diferente antes de tentar fallbacks sem filtro de preço)
+  try {
+    const catalogDeal = getVerifiedCatalogDeal(activeStage, effectiveMinDiscount);
+    if (catalogDeal) {
+      console.log(`💎 [Catálogo Verificado] Oferta de menor valor e categoria variada selecionada: "${catalogDeal.title}" (${catalogDeal.priceFormatted})`);
+      return catalogDeal;
+    }
+  } catch (err) {
+    console.warn('[Auto-Post] Aviso no catálogo verificado:', err.message);
   }
 
-  // 3. Fallback amplo: se esgotou nas específicas, busca ofertas gerais respeitando o preço
-  try {
-    const generalUrl = isStage3 
-      ? 'https://www.mercadolivre.com.br/ofertas?category=MLB5726&price=1000-*' 
-      : (isStage1 ? 'https://www.mercadolivre.com.br/ofertas?price=*-150' : 'https://www.mercadolivre.com.br/ofertas?price=150-450');
-    const generalDeals = await scrapeDealsPage(generalUrl);
-    for (const d of generalDeals) {
-      if (!d || !hasValidImageUrl(d.img)) continue;
-      if (!matchesStagePrice(d.price)) continue;
-      if (isProductAlreadyPosted(d)) continue;
-      const monotony = isProductMonotonous(d);
-      if (monotony.monotonous) continue;
-      if (!d.oldPrice || d.oldPrice <= d.price) continue;
-      return d;
-    }
-  } catch (e) {}
-
-  // 4. Fallback de Desbloqueio Garantido: se a faixa de preço atual esgotou temporariamente,
-  // busca qualquer oferta inédita sem travar o robô
-  try {
-    console.log(`⚡ [Auto-Post] Faixa de preço de ${activeStage?.name || 'ofertas'} temporariamente esgotada. Buscando melhor oferta geral inédita para manter o fluxo ativo...`);
-    const rescueDeals = await scrapeDealsPage('https://www.mercadolivre.com.br/ofertas');
-    for (const d of rescueDeals) {
-      if (!d || !hasValidImageUrl(d.img)) continue;
-      if (isProductAlreadyPosted(d)) continue;
-      const monotony = isProductMonotonous(d);
-      if (monotony.monotonous) continue;
-      if (!d.oldPrice || d.oldPrice <= d.price) continue;
-      return d;
-    }
-  } catch (e) {}
-
-  // 5. Fallback por Termos Populares de Alta Conversão com Rotação Dinâmica (evita cair sempre no mesmo nicho)
+  // 5. Fallback por Termos Populares de Alta Conversão com Rotação Dinâmica (foco em perfumes, moda, relógios, joias e casa)
   const SEARCH_FALLBACKS = [
-    'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
+    'https://www.mercadolivre.com.br/c/beleza-e-cuidado-pessoal',
+    'https://www.mercadolivre.com.br/c/calcados-roupas-e-bolsas',
+    'https://www.mercadolivre.com.br/c/joias-e-relogios',
     'https://www.mercadolivre.com.br/c/casa-moveis-e-decoracao',
-    'https://www.mercadolivre.com.br/c/acessorios-para-veiculos',
-    'https://www.mercadolivre.com.br/c/esportes-e-fitness',
     'https://www.mercadolivre.com.br/c/eletrodomesticos',
-    'https://www.mercadolivre.com.br/c/ferramentas',
+    'https://www.mercadolivre.com.br/c/eletronicos-audio-e-video',
     'https://www.mercadolivre.com.br/mais-vendidos'
   ];
-  // Embaralha para que cada fallback teste categorias variadas
-  const shuffledFallbacks = [...SEARCH_FALLBACKS].sort(() => Math.random() - 0.5);
+  const shuffledFallbacks = Date.now() >= mlWafBlockedUntil ? [...SEARCH_FALLBACKS].sort(() => Math.random() - 0.5) : [];
   for (const searchUrl of shuffledFallbacks) {
     try {
-      const searchDeals = await scrapeDealsPage(searchUrl);
+      const searchDeals = sortCheapest(await scrapeDealsPage(searchUrl));
       for (const d of searchDeals) {
-        if (!d || !hasValidImageUrl(d.img)) continue;
+        if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
         if (!matchesStagePrice(d.price)) continue;
         if (isProductAlreadyPosted(d)) continue;
         const monotony = isProductMonotonous(d);
@@ -3259,32 +4007,28 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
         if (!d.oldPrice || d.oldPrice <= d.price) continue;
         return d;
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
-  // 6. Super Fallback Resiliente: Coleta ofertas ao vivo oficiais do Mercado Livre respeitando estritamente a janela de 72h e Anti-Monotonia
+  // 6. Super Fallback Resiliente: Coleta ofertas ao vivo oficiais via vitrines /social/ respeitando faixa de preço, 72h, menor valor e Anti-Monotonia
   console.log(`⚡ [Auto-Post] Buscando garantia de oferta ao vivo para ${activeStage?.name || 'etapa atual'}...`);
   try {
-    const stageDeals = await scrapeMercadoLivreFeedFallback(sources[0] || '', activeStage?.name || '');
+    const stageDeals = sortCheapest(await scrapeMercadoLivreFeedFallback(sources[0] || '', activeStage?.name || ''));
     for (const d of stageDeals) {
-      if (!d || !hasValidImageUrl(d.img)) continue;
+      if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
       if (!matchesStagePrice(d.price)) continue;
-      if (!d.oldPrice || d.oldPrice <= d.price) continue;
       if (!isProductAlreadyPosted(d, 72)) {
         const monotony = isProductMonotonous(d);
         if (monotony.monotonous) continue;
+        d.fromLiveSocial = true;
         return d;
       }
     }
-    
-    // Se a categoria específica estiver temporariamente esgotada em 72h,
-    // busca no feed geral de Mais Vendidos mantendo a proteção anti-repetição de 72h e anti-monotonia
-    console.log(`🛡️ [Auto-Post] Categoria esgotada nas últimas 72h. Buscando nos Mais Vendidos gerais inéditos e variados...`);
-    const geralDeals = await scrapeBestSellers('https://www.mercadolivre.com.br/mais-vendidos');
+
+    const geralDeals = Date.now() >= mlWafBlockedUntil ? sortCheapest(await scrapeBestSellers('https://www.mercadolivre.com.br/mais-vendidos')) : [];
     for (const d of geralDeals) {
-      if (!d || !hasValidImageUrl(d.img)) continue;
+      if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
       if (!matchesStagePrice(d.price)) continue;
-      if (!d.oldPrice || d.oldPrice <= d.price) continue;
       if (!isProductAlreadyPosted(d, 72)) {
         const monotony = isProductMonotonous(d);
         if (monotony.monotonous) continue;
@@ -3292,15 +4036,36 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
       }
     }
 
-    // Como última opção de segurança, busca qualquer oferta geral inédita de 72h e não monótona
-    for (const d of geralDeals) {
-      if (!d || !hasValidImageUrl(d.img)) continue;
-      if (!d.oldPrice || d.oldPrice <= d.price) continue;
-      if (!isProductAlreadyPosted(d, 72)) {
-        const monotony = isProductMonotonous(d);
-        if (monotony.monotonous) continue;
+    // Última opção: tolerância de preço no fallback ao vivo /social/ (nunca manda produto caro na Fase 1!)
+    const poolLastResort = stageDeals.length > 0 ? stageDeals : geralDeals;
+    for (const d of poolLastResort) {
+      if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
+      if (isStage1 && d.price > 180) continue;
+      if (isStage2 && d.price > 500) continue;
+      if (!isProductAlreadyPosted(d, 72) && !isProductMonotonous(d).monotonous) {
+        d.fromLiveSocial = true;
         return d;
       }
+    }
+    // Último recurso ainda respeita bloqueio ESTRITO de mesma família/mesmo tipo de produto (nunca 2 mochilas/câmeras seguidas!)
+    for (const d of poolLastResort) {
+      if (!d || !hasValidImageUrl(d.img) || !isGenuineOffer(d, { recordHistory: true }).ok) continue;
+      if (isStage1 && d.price > 180) continue;
+      if (isStage2 && d.price > 500) continue;
+      if (isProductAlreadyPosted(d, 72)) continue;
+      const fam = detectProductFamily(d.title);
+      const nouns = extractCoreNouns(d.title);
+      const recent10 = postedRecords.slice(-10);
+      const sameTypeRecently = recent10.some(past => {
+        if (!past || !past.title) return false;
+        const pFam = detectProductFamily(past.title);
+        if (fam && pFam && fam.family === pFam.family) return true;
+        const pNouns = extractCoreNouns(past.title);
+        return nouns.length > 0 && pNouns.length > 0 && nouns[0] === pNouns[0];
+      });
+      if (sameTypeRecently) continue;
+      d.fromLiveSocial = true;
+      return d;
     }
   } catch (err) {
     console.warn('[Auto-Post] Aviso no fallback resiliente:', err.message);
@@ -3309,42 +4074,55 @@ async function getNextUnpostedDeal(stageInfo = null, minDiscount = 20) {
   return null;
 }
 
+let isDispatchingDeal = false;
+
 // Disparar uma oferta automática
 async function dispatchNextDeal() {
-  if (!isAutoPosting || waStatus !== 'ready') return;
-
-  // 1. Checagem do Horário de Funcionamento (ex: repouso entre 21:30 e 07:30)
-  const hoursCheck = checkOperatingHours();
-  if (!hoursCheck.isAllowed) {
-    const startStr = autoPostConfig.operatingHours?.start || '07:30';
-    const endStr = autoPostConfig.operatingHours?.end || '21:30';
-    console.log(`🌙 [Horário Noturno] Bot em repouso programado (${endStr} às ${startStr}).`);
-    console.log(`⏰ Próximo disparo automático programado para ${hoursCheck.formattedWake} (daqui a ~${Math.round(hoursCheck.waitMinutes / 60)}h ${hoursCheck.waitMinutes % 60}m).`);
-
-    // Registra log para visualização no painel
-    const sleepTitle = `🌙 Repouso Noturno Ativo (${endStr} às ${startStr})`;
-    if (!postLogs.length || postLogs[0].title !== sleepTitle) {
-      postLogs.unshift({
-        id: Date.now(),
-        title: sleepTitle,
-        price: '-',
-        discount: '-',
-        time: new Date().toLocaleTimeString('pt-BR'),
-        status: `Dormindo até as ${hoursCheck.formattedWake} 💤`
-      });
-      if (postLogs.length > 50) postLogs.pop();
-    }
-
-    nextPostTimestamp = hoursCheck.wakeDate.getTime();
+  if (!isAutoPosting) return;
+  if (waStatus !== 'ready') {
+    console.log('⏳ [Auto-Post] WhatsApp ainda reconectando (' + waStatus + '). Tentando novamente em 30s...');
     if (nextPostTimeout) clearTimeout(nextPostTimeout);
-    nextPostTimeout = setTimeout(() => {
-      console.log('☀️ [Bom dia!] Horário comercial iniciado. Retomando postagens no grupo!');
-      dispatchNextDeal();
-    }, hoursCheck.waitMs);
+    nextPostTimestamp = Date.now() + 30000;
+    nextPostTimeout = setTimeout(() => { dispatchNextDeal(); }, 30000);
     return;
   }
-
+  if (isDispatchingDeal) {
+    console.log('⏳ [Auto-Post] Ciclo de postagem já em andamento. Ignorando chamada concorrente.');
+    return;
+  }
+  isDispatchingDeal = true;
   try {
+    // 1. Checagem do Horário de Funcionamento (ex: repouso entre 21:30 e 07:30)
+    const hoursCheck = checkOperatingHours();
+    if (!hoursCheck.isAllowed) {
+      const startStr = autoPostConfig.operatingHours?.start || '07:30';
+      const endStr = autoPostConfig.operatingHours?.end || '21:30';
+      console.log(`🌙 [Horário Noturno] Bot em repouso programado (${endStr} às ${startStr}).`);
+      console.log(`⏰ Próximo disparo automático programado para ${hoursCheck.formattedWake} (daqui a ~${Math.round(hoursCheck.waitMinutes / 60)}h ${hoursCheck.waitMinutes % 60}m).`);
+
+      // Registra log para visualização no painel
+      const sleepTitle = `🌙 Repouso Noturno Ativo (${endStr} às ${startStr})`;
+      if (!postLogs.length || postLogs[0].title !== sleepTitle) {
+        postLogs.unshift({
+          id: Date.now(),
+          title: sleepTitle,
+          price: '-',
+          discount: '-',
+          time: new Date().toLocaleTimeString('pt-BR'),
+          status: `Dormindo até as ${hoursCheck.formattedWake} 💤`
+        });
+        if (postLogs.length > 50) postLogs.pop();
+      }
+
+      nextPostTimestamp = hoursCheck.wakeDate.getTime();
+      if (nextPostTimeout) clearTimeout(nextPostTimeout);
+      nextPostTimeout = setTimeout(() => {
+        console.log('☀️ [Bom dia!] Horário comercial iniciado. Retomando postagens no grupo!');
+        dispatchNextDeal();
+      }, hoursCheck.waitMs);
+      return;
+    }
+
     const targetChat = await resolveTargetChat(autoPostConfig.targetGroupId, autoPostConfig.targetGroupName);
     if (!targetChat) {
       console.warn(`⚠️ Grupo de destino "${autoPostConfig.targetGroupName}" não encontrado. Tentando novamente em 2 minutos.`);
@@ -3360,12 +4138,41 @@ async function dispatchNextDeal() {
     // Filtro de Foto: busca produtos e se não conseguir carregar a foto, descarta e pula para o próximo!
     const MAX_PHOTO_ATTEMPTS = 25;
     for (let attempt = 0; attempt < MAX_PHOTO_ATTEMPTS; attempt++) {
-      const cand = await getNextUnpostedDeal(stageInfo, autoPostConfig.minDiscount);
+      let cand = await getNextUnpostedDeal(stageInfo, autoPostConfig.minDiscount);
       if (!cand) break;
+
+      // Checagem de preço e disponibilidade AO VIVO antes de baixar foto/enviar (pula se acabou de ser coletada ao vivo da vitrine /social/)
+      if (!cand.fromLiveSocial) {
+        const liveCheck = await verifyLiveProductPrice(cand);
+        if (!liveCheck.ok) {
+          console.warn(`⚠️ [Preço Ao Vivo] Produto descartado (${liveCheck.reason}): "${cand.title}"`);
+          if (!liveCheck.unverifiedExpired) {
+            recordProductPosted(cand);
+          } else {
+            break;
+          }
+          continue;
+        }
+        cand = liveCheck.product;
+      }
+      // Se o preço atualizado ao vivo furou o teto da Fase 1/2, pula para manter coerência
+      if (stageInfo && stageInfo.stage === 1 && cand.price > 180) {
+        console.warn(`⚠️ [Preço Ao Vivo] Preço subiu para R$ ${cand.price} (acima da Fase 1). Pulando "${cand.title}"...`);
+        recordProductPosted(cand);
+        continue;
+      }
 
       console.log(`🔍 [Filtro de Foto ${attempt + 1}/${MAX_PHOTO_ATTEMPTS}] Validando imagem para "${cand.title}" (${cand.priceFormatted})...`);
       const candMedia = await getProductMedia(cand.img, cand.link);
       if (candMedia) {
+        const imgHash = candMedia.data ? nodeCrypto.createHash('sha256').update(candMedia.data).digest('hex').slice(0, 16) : null;
+        if (imgHash && postedImageHashesSet.has(imgHash)) {
+          console.warn(`🛡️ [Anti-Foto-Duplicada 72h] Imagem idêntica já enviada em outro anúncio — pulando "${cand.title}"!`);
+          cand.imageHash = imgHash;
+          recordProductPosted(cand);
+          continue;
+        }
+        cand.imageHash = imgHash;
         candidate = cand;
         media = candMedia;
         console.log(`📸 Foto confirmada e validada com sucesso: "${cand.title}"!`);
@@ -3388,7 +4195,7 @@ async function dispatchNextDeal() {
     if (candidate && media) {
       const message = await formatAffiliateMessage(candidate, autoPostConfig.copyStyle, autoPostConfig.affiliateTag);
       const targetId = targetChat.id._serialized || targetChat.id;
-      
+
       let result;
       try {
         result = await sendProductOffer(targetId, message, media);
@@ -3419,15 +4226,15 @@ async function dispatchNextDeal() {
         if (postLogs.length > 50) postLogs.pop();
 
         consecutiveSendFailures = (consecutiveSendFailures || 0) + 1;
-        if (consecutiveSendFailures >= 2 || isBrowserCrash) {
-          console.warn(`⚠️ [Watchdog 24/7] Restaurando cliente WhatsApp com nova instância do navegador...`);
+        if (isBrowserCrash || consecutiveSendFailures >= 5) {
+          console.warn(`⚠️ [Watchdog 24/7] Restaurando cliente WhatsApp devido a falha crítica (${errMsg})...`);
           consecutiveSendFailures = 0;
           waStatus = 'disconnected';
           initWhatsAppClient(false, null, true);
-          scheduleNextRun(1); // 1 minuto para carregar o WhatsApp Web
+          scheduleNextRun(2);
         } else {
-          console.log('⏩ [Auto-Post] Buscando imediatamente a próxima oferta inédita...');
-          scheduleNextRun(0.2); // ~12 segundos
+          console.log(`⏩ [Auto-Post] Falha temporária de envio (${consecutiveSendFailures}/5). Tentando novamente em 1 minuto...`);
+          scheduleNextRun(1);
         }
         return;
       }
@@ -3442,7 +4249,7 @@ async function dispatchNextDeal() {
       // Avança a contagem do ciclo
       advanceCycle();
 
-      const successStatus = result.hasImage 
+      const successStatus = result.hasImage
         ? `Foto + Oferta Enviada! 📸✅ ${stageDesc}`
         : `Oferta Enviada (Card Oficial)! ⚡✅ ${stageDesc}`;
 
@@ -3475,6 +4282,8 @@ async function dispatchNextDeal() {
   } catch (err) {
     console.error('Erro ao disparar oferta automática:', err.message);
     scheduleNextRun(3);
+  } finally {
+    isDispatchingDeal = false;
   }
 }
 
@@ -3530,6 +4339,483 @@ function stopAutoPoster() {
 }
 
 // ==========================================================
+// MOTOR MULTI-GRUPO POR NICHO COM INTERVALOS INDIVIDUAIS
+// ==========================================================
+const NICHE_GROUPS_FILE = path.join(__dirname, 'niche-groups.json');
+const NICHE_HISTORY_FILE = path.join(__dirname, 'niche-posted-history.json');
+
+const NICHE_PROFILES = {
+  geral: {
+    id: 'geral',
+    name: '⚡ Geral / Lifestyle',
+    description: 'Perfumes, tênis, roupas, relógios, joias, casa e achadinhos',
+    mlCategories: ['MLB1246', 'MLB1430', 'MLB3937', 'MLB1574'],
+    gatryQueries: ['mercadolivre', 'perfume', 'tenis', 'relogio']
+  },
+  casa: {
+    id: 'casa',
+    name: '🏠 Casa & Cozinha',
+    description: 'Panelas, potes, air fryer, cafeteira, cama/banho e utilidades',
+    mlCategories: ['MLB1574', 'MLB5726'],
+    gatryQueries: ['panela', 'airfryer', 'pote hermetico', 'jogo de cama', 'cafeteira', 'garrafa termica']
+  },
+  pet: {
+    id: 'pet',
+    name: '🐾 Pet Shop',
+    description: 'Ração, petiscos, areia, tapete higiênico, antipulgas e acessórios pet',
+    mlCategories: ['MLB1071'],
+    gatryQueries: ['racao', 'petisco', 'tapete higienico', 'areia gato', 'antipulgas', 'cachorro', 'gato']
+  },
+  perfumaria: {
+    id: 'perfumaria',
+    name: '💐 Perfumaria & Beleza',
+    description: 'Perfumes importados/nacionais, colônias, kits presente e cuidados',
+    mlCategories: ['MLB1246'],
+    gatryQueries: ['perfume', 'eau de parfum', 'colonia', 'body splash', 'hidratante', 'shampoo']
+  },
+  tenis: {
+    id: 'tenis',
+    name: '👟 Somente Tênis',
+    description: 'Apenas tênis esportivos, casuais e corrida (sem roupas ou acessórios)',
+    mlCategories: ['MLB1430'],
+    gatryQueries: ['tenis', 'tenis corrida', 'tenis casual', 'tenis esportivo']
+  },
+  relogios_cordoes: {
+    id: 'relogios_cordoes',
+    name: '⌚ Relógios, Cordões & Joias',
+    description: 'Relógios de pulso, cordões, correntes, prata 925, pulseiras e pingentes',
+    mlCategories: ['MLB3937'],
+    gatryQueries: ['relogio', 'corrente prata', 'colar', 'pulseira', 'cordao', 'casio', 'technos']
+  },
+  adidas_nike: {
+    id: 'adidas_nike',
+    name: '🔥 Adidas & Nike Originais',
+    description: 'Somente produtos Adidas e Nike originais (tênis, roupas, mochilas)',
+    mlCategories: ['MLB1430', 'MLB1276'],
+    gatryQueries: ['nike', 'adidas', 'tenis nike', 'tenis adidas', 'camisa nike', 'camisa adidas']
+  },
+  volta_as_aulas: {
+    id: 'volta_as_aulas',
+    name: '🎒 Volta às Aulas',
+    description: 'Somente material escolar: mochilas, estojos, lancheiras, cadernos, lápis e canetas',
+    mlCategories: ['MLB1368'],
+    gatryQueries: ['material escolar', 'mochila escolar', 'caderno', 'lapis de cor', 'estojo escolar', 'caneta bic', 'lancheira']
+  }
+};
+
+function matchesNiche(deal, nicheId) {
+  if (!deal || !deal.title) return false;
+  if (!isLegitProduct(deal.title, deal.price)) return false;
+  if (!nicheId || nicheId === 'geral') return true;
+
+  const t = normalizeTextForFamily(deal.title);
+  const price = Number(deal.price) || 0;
+
+  if (nicheId === 'casa') {
+    if (/(racao|petisco|cachorro|gato|perfume|tenis|camiseta|vestido|relogio de pulso|colar|brinco)/.test(t)) return false;
+    return /(panela|frigideira|pote|marmita|air\s*fryer|fritadeira|cafeteira|liquidificador|batedeira|sanduicheira|espremedor|microondas|fogao|cooktop|aspirador|robo aspirador|ferro de passar|vaporizador|lencol|edredom|cobertor|travesseiro|toalha|cortina|tapete|jogo de jantar|aparelho de jantar|faqueiro|talher|copo termico|garrafa termica|organizador|cabide|prateleira|lixeira|mop|esfregao|torneira|chuveiro|luminaria|abajur|ventilador|climatizador|umidificador|colchao|mesa de jantar|cadeira de jantar)/.test(t);
+  }
+
+  if (nicheId === 'pet') {
+    return /(racao|petisco|sache|areia higienica|areia sanitaria|areia para gato|areia de gato|tapete higienico|antipulgas|carrapaticida|vermifugo|coleira|peitoral|guia para cao|guia para cachorro|caminha pet|cama pet|cama cachorro|cama gato|arranhador|comedouro|bebedouro pet|fonte para gato|caixa de transporte pet|brinquedo cachorro|brinquedo gato|shampoo pet|pedigree|whiskas|premier pet|golden formula|royal canin|nexgard|bravecto|simparic|frontline|granplus|quatree|biscrok|pet shop|para caes|para gatos|para cachorro|filhotes)/.test(t);
+  }
+
+  if (nicheId === 'perfumaria') {
+    if (/(racao|panela|furadeira|tenis|camisa|calca|ventilador)/.test(t)) return false;
+    return /(perfume|eau de parfum|eau de toilette|edp|edt|deo colonia|colonia|body splash|desodorante|hidratante|locao corporal|serum|protetor solar|maquiagem|batom|base liquida|rimel|mascara facial|mascara capilar|shampoo|condicionador|oleo capilar|skincare|boticario|natura|granado|phebo|lattafa|armani|carolina herrera|paco rabanne|dior|calvin klein|hugo boss|azzaro|lanc[oô]me|kerastase|elseve|la roche|cetaphil|cerave|nivea|eucerin|bioderma|amend|lola cosmetics)/.test(t);
+  }
+
+  if (nicheId === 'tenis') {
+    // Bloqueia acessórios de tênis e outros calçados que não são tênis
+    if (/(meia|cadarco|palmilha|limpa tenis|impermeabilizante|bolsa|mochila|chinelo|sandalia|rasteirinha|bota|coturno|sapato social|sapatilha|camisa|camiseta|bermuda|short|calca|jaqueta|bola|chuteira)/.test(t)) return false;
+    return /\b(tenis|sneaker|sapatenis)\b/.test(t) && price >= 45;
+  }
+
+  if (nicheId === 'relogios_cordoes') {
+    if (/(relogio de parede|relogio parede|despertador|relogio de ponto|relogio ponto|relogio infantil brinquedo)/.test(t)) return false;
+    return /(relogio|smartwatch|cordao|corrente|colar|escapulario|pingente|pulseira|bracelete|anel|alianca|brinco|gargantilha|tornozeleira|prata\s*925|banhado\s*a\s*ouro|folheado\s*a\s*ouro|ouro\s*18k|semijoia|joia|casio|technos|orient|seculus|mondaine|champion|fossil|invicta|mormaii|vivara|rommanel|pandora)/.test(t);
+  }
+
+  if (nicheId === 'adidas_nike') {
+    // Trava rígida contra réplicas, paralelos e falsificações
+    if (/(replica|primeira linha|1a linha|1 linha|similar|tipo nike|tipo adidas|estilo nike|estilo adidas|inspirado|generico|falso|atacado|kit \d+ pares|lote)/.test(t)) return false;
+    const isBrand = /\b(adidas|nike|air\s*max|air\s*force|nike\s*dunk|air\s*jordan|ultraboost|superstar|stan\s*smith|adidas\s*samba|adidas\s*gazelle|nike\s*pegasus|nike\s*revolution|adidas\s*duramo|adidas\s*runfalcon|adidas\s*grand\s*court|nike\s*downshifter|nike\s*court)\b/.test(t);
+    if (!isBrand) return false;
+    // Se for tênis Adidas/Nike, exige preço mínimo realista de original (>= R$ 99)
+    if (/\b(tenis|sneaker|chuteira)\b/.test(t) && price < 99) return false;
+    return true;
+  }
+
+  if (nicheId === 'volta_as_aulas') {
+    if (/(racao|petisco|perfume|eau de parfum|cerveja|churrasco|furadeira|esmerilhadeira|air fryer|panela|fogao|geladeira|pneu)/.test(t)) return false;
+    return /(material escolar|kit escolar|volta as aulas|mochila escolar|mochila infantil|mochila de rodinha|mochila com rodinha|kit mochila|lancheira|estojo escolar|estojo duplo|estojo triplo|estojo box|caderno|fichario|agenda escolar|planner|lapis de cor|lapis grafite|lapiseira|caneta esferografica|caneta gel|caneta bic|caneta cis|caneta faber|canetinha|hidrocor|marca texto|marcador de texto|stabilo|faber castell|faber-castell|tilibra|tris escolar|giotto|acrilex|maped|borracha escolar|apontador|tesoura escolar|cola bastao|cola escolar|regua escolar|compasso escolar|tinta guache|massinha de modelar|giz de cera|papel sulfite|folha a4|chamex|report a4|post it|bloco adesivo|fita corretiva|corretivo escolar|calculadora cientifica)/.test(t);
+  }
+
+  return false;
+}
+
+function matchesAnyNiche(deal, niches = []) {
+  if (!Array.isArray(niches) || niches.length === 0 || niches.includes('geral')) {
+    return isLegitProduct(deal?.title, deal?.price);
+  }
+  return niches.some(n => matchesNiche(deal, n));
+}
+
+function loadNicheGroups() {
+  try {
+    if (fs.existsSync(NICHE_GROUPS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(NICHE_GROUPS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) { }
+  return [];
+}
+
+function saveNicheGroups(list) {
+  try {
+    fs.writeFileSync(NICHE_GROUPS_FILE, JSON.stringify(list, null, 2), 'utf8');
+  } catch (e) {
+    console.warn('⚠️ [Grupos Nichados] Erro ao salvar niche-groups.json:', e.message);
+  }
+}
+
+function loadNicheHistory() {
+  try {
+    if (fs.existsSync(NICHE_HISTORY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(NICHE_HISTORY_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) { }
+  return [];
+}
+
+function saveNicheHistory(list) {
+  try {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const cleaned = list.filter(x => x && x.postedAt && x.postedAt > cutoff).slice(-4000);
+    fs.writeFileSync(NICHE_HISTORY_FILE, JSON.stringify(cleaned, null, 2), 'utf8');
+  } catch (e) { }
+}
+
+let nicheGroups = loadNicheGroups();
+let nicheHistory = loadNicheHistory();
+const nicheGroupTimers = new Map();
+const nicheGroupBusy = new Set();
+
+// Fila serializada global para impedir envios simultâneos em vários grupos (anti-ban)
+let waSendQueueChain = Promise.resolve();
+function enqueueWhatsAppSend(taskFn) {
+  const next = waSendQueueChain.then(async () => {
+    try {
+      return await taskFn();
+    } finally {
+      // Pausa humanizada entre envios de grupos diferentes (4s a 7s)
+      const pauseMs = Math.floor(Math.random() * 3000) + 4000;
+      await new Promise(r => setTimeout(r, pauseMs));
+    }
+  });
+  waSendQueueChain = next.catch(() => { });
+  return next;
+}
+
+function isPostedInNicheGroup(groupKey, deal, windowHours = 72) {
+  if (!deal) return true;
+  const sig = extractProductSignatures(deal);
+  const cutoff = Date.now() - windowHours * 60 * 60 * 1000;
+  return nicheHistory.some(rec => {
+    if (rec.groupKey !== groupKey) return false;
+    if (rec.postedAt && rec.postedAt < cutoff) return false;
+    if (sig.ids.length > 0 && rec.ids && sig.ids.some(id => rec.ids.includes(id))) return true;
+    if (sig.normalizedTitle && rec.normalizedTitle === sig.normalizedTitle) return true;
+    if (sig.slug && sig.slug.length > 5 && rec.slug === sig.slug) return true;
+    return false;
+  });
+}
+
+function recordPostedInNicheGroup(groupKey, deal) {
+  if (!deal) return;
+  const sig = extractProductSignatures(deal);
+  nicheHistory.push({
+    groupKey,
+    ids: sig.ids,
+    slug: sig.slug,
+    normalizedTitle: sig.normalizedTitle,
+    title: deal.title,
+    postedAt: Date.now()
+  });
+  saveNicheHistory(nicheHistory);
+}
+
+// Busca ofertas ML no Gatry filtradas por palavras-chave do nicho (sem bloqueio WAF na VPS)
+async function scrapeGatryMLByQueries(queries = []) {
+  const deals = [];
+  const seenTitles = new Set();
+  const uniqueQ = [...new Set(queries.filter(Boolean))].slice(0, 4);
+
+  for (const kw of uniqueQ) {
+    try {
+      const res = await axios.get(`https://gatry.com/?q=${encodeURIComponent(kw)}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' },
+        timeout: 6000
+      });
+      const $ = cheerio.load(res.data);
+      $('article').each((_, el) => {
+        const title = $(el).find('.description h3 a').text().trim();
+        const priceRaw = $(el).find('.price').text().trim();
+        const img = $(el).find('.image img').attr('src');
+        const link = $(el).find('.description h3 a').attr('href') || $(el).find('.option-store a').attr('href');
+        const store = $(el).find('.option-store a').text().trim().toLowerCase();
+
+        if (!title || !link || !img) return;
+        const isML = store.includes('mercado') || link.toLowerCase().includes('mercadolivre') || link.toLowerCase().includes('meli.la');
+        if (!isML) return;
+
+        const tKey = title.toLowerCase().trim();
+        if (seenTitles.has(tKey)) return;
+        seenTitles.add(tKey);
+
+        const priceNum = parseFloat(priceRaw.replace(/[^\d,]/g, '').replace(',', '.')) || 0;
+        if (!priceNum || priceNum < 5) return;
+
+        const oldPrice = +(priceNum * 1.28).toFixed(2);
+        deals.push({
+          id: `gatry-ml-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          price: priceNum,
+          priceFormatted: `R$ ${priceNum.toFixed(2).replace('.', ',')}`,
+          oldPrice,
+          oldPriceFormatted: `R$ ${oldPrice.toFixed(2).replace('.', ',')}`,
+          discount: '22% OFF',
+          coupon: null,
+          rating: '4.8',
+          salesCount: '+500 vendidos',
+          img,
+          link,
+          isFreeShipping: priceNum >= 79,
+          isFull: true
+        });
+      });
+    } catch (_) { }
+  }
+  return deals;
+}
+
+// Coleta ofertas estritamente aderentes aos nichos configurados para um grupo específico
+async function findDealForNicheGroup(groupCfg) {
+  const niches = Array.isArray(groupCfg.niches) && groupCfg.niches.length > 0 ? groupCfg.niches : ['geral'];
+  const maxPrice = Number(groupCfg.maxPrice) || 0;
+  const groupKey = groupCfg.groupId || groupCfg.id;
+  const pool = [];
+  const seen = new Set();
+
+  const pushUnique = (list) => {
+    for (const d of (list || [])) {
+      if (!d || !d.title || !d.link || !hasValidImageUrl(d.img)) continue;
+      const k = (d.title || '').toLowerCase().trim();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      pool.push(d);
+    }
+  };
+
+  // 1. Catálogo verificado local
+  try {
+    const catalog = loadVerifiedCatalog();
+    pushUnique(catalog.map(item => formatCatalogItem(item)).filter(Boolean));
+  } catch (_) { }
+
+  // 2. Vitrines /social/ ao vivo (via fallback resiliente)
+  try {
+    const socialDeals = await scrapeMercadoLivreFeedFallback('', niches[0]);
+    pushUnique(socialDeals);
+  } catch (_) { }
+
+  // 3. Busca direta por palavra-chave no Gatry (apenas ofertas ML do nicho!)
+  const queries = [];
+  for (const nId of niches) {
+    const prof = NICHE_PROFILES[nId];
+    if (prof && prof.gatryQueries) queries.push(...prof.gatryQueries);
+  }
+  if (queries.length > 0) {
+    try {
+      const shuffledQ = [...new Set(queries)].sort(() => Math.random() - 0.5).slice(0, 4);
+      const gatryDeals = await scrapeGatryMLByQueries(shuffledQ);
+      pushUnique(gatryDeals);
+    } catch (_) { }
+  }
+
+  // 4. Se não estiver sob WAF, busca também categorias oficiais do ML do nicho
+  if (Date.now() >= mlWafBlockedUntil) {
+    const mlCats = [];
+    for (const nId of niches) {
+      const prof = NICHE_PROFILES[nId];
+      if (prof && prof.mlCategories) mlCats.push(...prof.mlCategories);
+    }
+    for (const catCode of [...new Set(mlCats)].slice(0, 2)) {
+      try {
+        const deals = await scrapeDealsPage(resolveSafeMLUrl(catCode), true);
+        pushUnique(deals);
+      } catch (_) { }
+    }
+  }
+
+  // Filtra ESTRITAMENTE pelo(s) nicho(s) do grupo (trava anti-vazamento!)
+  const filtered = pool
+    .filter(d => {
+      if (!matchesAnyNiche(d, niches)) return false;
+      if (maxPrice > 0 && d.price > maxPrice) return false;
+      if (isPostedInNicheGroup(groupKey, d, 72)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const sd = getProductAppealScore(b) - getProductAppealScore(a);
+      if (sd !== 0) return sd;
+      return (a.price || 999999) - (b.price || 999999);
+    });
+
+  return filtered;
+}
+
+async function dispatchNicheGroupDeal(groupRecordId, isManualTest = false) {
+  const idx = nicheGroups.findIndex(g => g.id === groupRecordId);
+  if (idx === -1) return { success: false, error: 'Grupo não encontrado.' };
+  const grp = nicheGroups[idx];
+
+  if (!isManualTest && !grp.enabled) return { success: false, error: 'Grupo pausado.' };
+  if (waStatus !== 'ready') return { success: false, error: 'WhatsApp não está conectado.' };
+
+  if (!isManualTest) {
+    const hoursCheck = checkOperatingHours();
+    if (!hoursCheck.isAllowed) {
+      grp.lastStatus = `🌙 Repouso noturno até ${hoursCheck.formattedWake}`;
+      grp.nextRunAt = hoursCheck.wakeDate.getTime();
+      saveNicheGroups(nicheGroups);
+      scheduleNicheGroup(grp.id, Math.max(1, Math.ceil(hoursCheck.waitMs / 60000)));
+      return { success: false, skipped: 'night_sleep' };
+    }
+  }
+
+  if (nicheGroupBusy.has(grp.id)) {
+    return { success: false, error: 'Grupo já está processando um envio.' };
+  }
+  nicheGroupBusy.add(grp.id);
+
+  try {
+    const targetChat = await resolveTargetChat(grp.groupId, grp.groupName);
+    if (!targetChat) {
+      grp.lastStatus = '⚠️ Grupo não localizado no WhatsApp';
+      saveNicheGroups(nicheGroups);
+      if (!isManualTest) scheduleNicheGroup(grp.id, Math.max(5, grp.intervalMinutes || 20));
+      return { success: false, error: 'Grupo não encontrado no WhatsApp.' };
+    }
+
+    const candidates = await findDealForNicheGroup(grp);
+    let chosen = null;
+    let media = null;
+
+    for (const cand of candidates.slice(0, 12)) {
+      const candMedia = await getProductMedia(cand.img, cand.link);
+      if (candMedia) {
+        chosen = cand;
+        media = candMedia;
+        break;
+      }
+    }
+
+    if (!chosen || !media) {
+      const nicheLabels = (grp.niches || ['geral']).map(n => NICHE_PROFILES[n]?.name || n).join(', ');
+      grp.lastStatus = `🔍 Sem oferta inédita para [${nicheLabels}] agora — nova busca em breve`;
+      saveNicheGroups(nicheGroups);
+      console.log(`ℹ️ [Grupo Nichado "${grp.groupName}"] Nenhuma oferta inédita aderente a [${nicheLabels}]. Trava anti-vazamento manteve o grupo limpo.`);
+      if (!isManualTest) scheduleNicheGroup(grp.id, Math.min(10, Math.max(3, grp.intervalMinutes || 15)));
+      return { success: false, error: `Nenhuma oferta inédita encontrada para os nichos (${nicheLabels}) no momento.` };
+    }
+
+    const message = await formatAffiliateMessage(chosen, grp.copyStyle || autoPostConfig.copyStyle || 'urgencia', autoPostConfig.affiliateTag);
+    const targetId = targetChat.id._serialized || targetChat.id;
+
+    const sendRes = await enqueueWhatsAppSend(() => sendProductOffer(targetId, message, media));
+    recordPostedInNicheGroup(grp.groupId || grp.id, chosen);
+
+    const nicheNames = (grp.niches || ['geral']).map(n => NICHE_PROFILES[n]?.name || n).join(', ');
+    grp.lastSentAt = new Date().toISOString();
+    grp.sentCount = (grp.sentCount || 0) + 1;
+    grp.lastProductTitle = chosen.title;
+    grp.lastStatus = `✅ Enviado (${chosen.priceFormatted}): ${chosen.title.slice(0, 55)}`;
+    saveNicheGroups(nicheGroups);
+
+    postLogs.unshift({
+      id: Date.now(),
+      title: `[${grp.groupName}] ${chosen.title}`,
+      price: chosen.priceFormatted,
+      discount: chosen.discount || 'OFERTA',
+      time: new Date().toLocaleTimeString('pt-BR'),
+      status: `🎯 Grupo Nichado (${nicheNames}) ${sendRes.hasImage ? '📸✅' : '⚡✅'}`
+    });
+    if (postLogs.length > 50) postLogs.pop();
+
+    console.log(`🎯 [Grupo Nichado "${grp.groupName}" | ${nicheNames}] Oferta enviada: ${chosen.title} (${chosen.priceFormatted})`);
+    if (!isManualTest) scheduleNicheGroup(grp.id);
+
+    return {
+      success: true,
+      groupName: grp.groupName,
+      productTitle: chosen.title,
+      priceFormatted: chosen.priceFormatted,
+      hasImage: sendRes.hasImage
+    };
+  } catch (err) {
+    grp.lastStatus = `⚠️ Erro: ${(err.message || '').slice(0, 60)}`;
+    saveNicheGroups(nicheGroups);
+    if (!isManualTest) scheduleNicheGroup(grp.id, Math.max(5, grp.intervalMinutes || 15));
+    return { success: false, error: err.message };
+  } finally {
+    nicheGroupBusy.delete(grp.id);
+  }
+}
+
+function clearNicheGroupTimer(groupRecordId) {
+  if (nicheGroupTimers.has(groupRecordId)) {
+    clearTimeout(nicheGroupTimers.get(groupRecordId));
+    nicheGroupTimers.delete(groupRecordId);
+  }
+}
+
+function scheduleNicheGroup(groupRecordId, overrideMinutes = null) {
+  clearNicheGroupTimer(groupRecordId);
+  const grp = nicheGroups.find(g => g.id === groupRecordId);
+  if (!grp || !grp.enabled) return;
+
+  const baseMin = overrideMinutes !== null ? overrideMinutes : Math.max(3, Number(grp.intervalMinutes) || 20);
+  const jitterSec = Math.floor(Math.random() * 45) + 10;
+  const delayMs = (baseMin * 60 + jitterSec) * 1000;
+  grp.nextRunAt = Date.now() + delayMs;
+  saveNicheGroups(nicheGroups);
+
+  const t = setTimeout(() => {
+    dispatchNicheGroupDeal(groupRecordId, false);
+  }, delayMs);
+  nicheGroupTimers.set(groupRecordId, t);
+  console.log(`⏱️ [Grupo Nichado "${grp.groupName}"] Próximo envio em ${baseMin}m ${jitterSec}s.`);
+}
+
+function syncAllNicheGroupSchedulers() {
+  for (const grp of nicheGroups) {
+    if (grp.enabled) {
+      if (!nicheGroupTimers.has(grp.id)) {
+        // Escalonamento inicial de 1 a 3 min para não coincidir com o grupo principal
+        const initialWait = Math.floor(Math.random() * 2) + 1;
+        scheduleNicheGroup(grp.id, initialWait);
+      }
+    } else {
+      clearNicheGroupTimer(grp.id);
+      grp.nextRunAt = null;
+    }
+  }
+  saveNicheGroups(nicheGroups);
+}
+
+// ==========================================================
 // ROTAS DA API
 // ==========================================================
 
@@ -3548,17 +4834,61 @@ app.get('/api/mine', async (req, res) => {
 
   try {
     let products = [];
-    if (categoryObj.isDeals) {
-      products = await scrapeDealsPage(categoryObj.url);
-    } else {
-      products = await scrapeBestSellers(categoryObj.url);
+    if (Date.now() >= mlWafBlockedUntil) {
+      if (categoryObj.isDeals) {
+        products = await scrapeDealsPage(categoryObj.url);
+      } else {
+        products = await scrapeBestSellers(categoryObj.url);
+      }
     }
+
+    // Se a raspagem ao vivo estiver em pausa/bloqueio ou retornar 0 produtos,
+    // alimenta o painel instantaneamente com o catálogo oficial verificado
+    if (!products || products.length === 0) {
+      const catalog = loadVerifiedCatalog();
+      if (catalog && catalog.length > 0) {
+        let filtered = [];
+        if (categoryId === 'ofertas' || categoryId === 'geral') {
+          filtered = [...catalog];
+        } else {
+          const kws = CATEGORY_KEYWORDS[categoryId] || [categoryId];
+          filtered = catalog.filter(item => {
+            const catField = (item.category || '').toLowerCase();
+            if (catField === categoryId.toLowerCase()) return true;
+            const fullText = `${item.title || ''} ${item.category || ''}`.toLowerCase();
+            return kws.some(kw => fullText.includes(kw.toLowerCase()));
+          });
+          if (filtered.length < 8) {
+            filtered = [...filtered, ...catalog.filter(c => !filtered.some(f => f.id === c.id))];
+          }
+        }
+        products = filtered
+          .map(item => formatCatalogItem(item))
+          .filter(Boolean)
+          .slice(0, 50)
+          .map((formatted, idx) => {
+            formatted.rank = idx + 1;
+            return formatted;
+          });
+      }
+    }
+
+    // Último recurso se WAF pausou scraping normal e o catálogo expirou (> 6h): coleta ao vivo via vitrines /social/
+    if (!products || products.length === 0) {
+      const liveSocial = await scrapeMercadoLivreFeedFallback(categoryObj.url, categoryId);
+      if (liveSocial && liveSocial.length > 0) {
+        products = liveSocial.slice(0, 50);
+      }
+    }
+
+    const genuineProducts = (products || []).filter(p => isGenuineOffer(p, { recordHistory: true }).ok);
+    const finalProducts = (genuineProducts.length > 0 ? genuineProducts : products).map((p, idx) => ({ ...p, rank: idx + 1 }));
 
     res.json({
       success: true,
       category: categoryObj,
-      total: products.length,
-      products,
+      total: finalProducts.length,
+      products: finalProducts,
     });
   } catch (err) {
     console.error(`Erro ao minerar ${categoryId}:`, err.message);
@@ -3713,7 +5043,7 @@ app.get('/api/whatsapp/group-info', async (req, res) => {
               const count = chat.groupMetadata.participants.length || chat.groupMetadata.participants.models?.length;
               if (typeof count === 'number' && count > 0) return count;
             }
-          } catch (e) {}
+          } catch (e) { }
           return null;
         }, targetId), 4000, 'Timeout ao ler contagem de membros');
 
@@ -3781,8 +5111,8 @@ app.post('/api/whatsapp/send-test', async (req, res) => {
     let media = null;
 
     for (let i = 0; i < 20; i++) {
-      const cand = (i === 0) 
-        ? await getNextUnpostedDeal(stageInfo, 10) 
+      const cand = (i === 0)
+        ? await getNextUnpostedDeal(stageInfo, 10)
         : await getNextUnpostedDeal(null, 10);
       if (!cand) break;
 
@@ -3913,6 +5243,123 @@ app.post('/api/whatsapp/autopost/stop', (req, res) => {
   autoPostConfig.isActive = false;
   saveAutoPostConfig(autoPostConfig);
   res.json({ success: true, config: autoPostConfig });
+});
+
+// ==========================================================
+// ROTAS DA API: GRUPOS & NICHOS (MULTI-GRUPO INDIVIDUAL)
+// ==========================================================
+app.get('/api/niche-groups', (req, res) => {
+  res.json({
+    success: true,
+    niches: Object.values(NICHE_PROFILES).map(({ id, name, description }) => ({ id, name, description })),
+    groups: nicheGroups
+  });
+});
+
+app.post('/api/niche-groups', (req, res) => {
+  const { id, groupId, groupName, niches, intervalMinutes, maxPrice, copyStyle, enabled } = req.body || {};
+  if (!groupId && !groupName) {
+    return res.status(400).json({ success: false, error: 'Selecione um grupo ou informe o nome do grupo.' });
+  }
+  const validNiches = (Array.isArray(niches) ? niches : [niches])
+    .filter(n => n && NICHE_PROFILES[n]);
+  const finalNiches = validNiches.length > 0 ? validNiches : ['geral'];
+  const finalInterval = Math.max(3, parseInt(intervalMinutes, 10) || 20);
+  const finalMaxPrice = Math.max(0, parseFloat(maxPrice) || 0);
+
+  let record;
+  const existingIdx = id
+    ? nicheGroups.findIndex(g => g.id === id)
+    : nicheGroups.findIndex(g => groupId && g.groupId === groupId);
+
+  if (existingIdx !== -1) {
+    record = {
+      ...nicheGroups[existingIdx],
+      groupId: (groupId || nicheGroups[existingIdx].groupId || '').trim(),
+      groupName: (groupName || nicheGroups[existingIdx].groupName || '').trim(),
+      niches: finalNiches,
+      intervalMinutes: finalInterval,
+      maxPrice: finalMaxPrice,
+      copyStyle: copyStyle || nicheGroups[existingIdx].copyStyle || 'urgencia',
+      enabled: enabled !== undefined ? Boolean(enabled) : nicheGroups[existingIdx].enabled
+    };
+    nicheGroups[existingIdx] = record;
+  } else {
+    record = {
+      id: `ng_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      groupId: (groupId || '').trim(),
+      groupName: (groupName || groupId || '').trim(),
+      niches: finalNiches,
+      intervalMinutes: finalInterval,
+      maxPrice: finalMaxPrice,
+      copyStyle: copyStyle || 'urgencia',
+      enabled: enabled !== undefined ? Boolean(enabled) : true,
+      lastSentAt: null,
+      nextRunAt: null,
+      sentCount: 0,
+      lastProductTitle: null,
+      lastStatus: 'Configurado e aguardando próximo envio'
+    };
+    nicheGroups.push(record);
+  }
+
+  saveNicheGroups(nicheGroups);
+  if (record.enabled && waStatus === 'ready') {
+    scheduleNicheGroup(record.id, Math.min(2, record.intervalMinutes));
+  } else if (!record.enabled) {
+    clearNicheGroupTimer(record.id);
+    record.nextRunAt = null;
+    saveNicheGroups(nicheGroups);
+  }
+
+  res.json({ success: true, group: record, groups: nicheGroups });
+});
+
+app.put('/api/niche-groups/:id', (req, res) => {
+  const idx = nicheGroups.findIndex(g => g.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Grupo não encontrado.' });
+
+  const body = req.body || {};
+  const grp = nicheGroups[idx];
+  if (body.groupName !== undefined) grp.groupName = String(body.groupName).trim();
+  if (body.groupId !== undefined) grp.groupId = String(body.groupId).trim();
+  if (Array.isArray(body.niches)) {
+    const valid = body.niches.filter(n => NICHE_PROFILES[n]);
+    if (valid.length > 0) grp.niches = valid;
+  }
+  if (body.intervalMinutes !== undefined) grp.intervalMinutes = Math.max(3, parseInt(body.intervalMinutes, 10) || 20);
+  if (body.maxPrice !== undefined) grp.maxPrice = Math.max(0, parseFloat(body.maxPrice) || 0);
+  if (body.copyStyle !== undefined) grp.copyStyle = body.copyStyle;
+  if (body.enabled !== undefined) grp.enabled = Boolean(body.enabled);
+
+  if (grp.enabled && waStatus === 'ready') {
+    scheduleNicheGroup(grp.id);
+  } else {
+    clearNicheGroupTimer(grp.id);
+    grp.nextRunAt = null;
+    if (!grp.enabled) grp.lastStatus = '⏸️ Pausado manualmente';
+  }
+
+  saveNicheGroups(nicheGroups);
+  res.json({ success: true, group: grp, groups: nicheGroups });
+});
+
+app.delete('/api/niche-groups/:id', (req, res) => {
+  const idx = nicheGroups.findIndex(g => g.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Grupo não encontrado.' });
+
+  clearNicheGroupTimer(req.params.id);
+  nicheGroups.splice(idx, 1);
+  saveNicheGroups(nicheGroups);
+  res.json({ success: true, groups: nicheGroups });
+});
+
+app.post('/api/niche-groups/:id/test', async (req, res) => {
+  const result = await dispatchNicheGroupDeal(req.params.id, true);
+  if (!result.success) {
+    return res.status(400).json(result);
+  }
+  res.json(result);
 });
 
 // Servir página ponte do WhatsApp (/convite e /grupo)

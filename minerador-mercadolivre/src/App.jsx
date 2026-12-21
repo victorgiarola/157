@@ -34,14 +34,25 @@ import {
 const CATEGORIES = [
   { id: 'ofertas', name: '⚡ OFERTAS RELÂMPAGO (Até 80% OFF)', icon: '⚡' },
   { id: 'geral', name: '🏆 Geral (Mais Vendidos)', icon: '🏆' },
-  { id: 'eletronicos', name: '🎧 Eletrônicos & Áudio', icon: '🎧' },
-  { id: 'informatica', name: '💻 Informática & PC', icon: '💻' },
-  { id: 'celulares', name: '📱 Celulares & Acessórios', icon: '📱' },
+  { id: 'perfumes', name: '💐 Perfumes & Beleza', icon: '💐' },
+  { id: 'moda', name: '👟 Tênis, Roupas & Moda', icon: '👟' },
+  { id: 'relogios', name: '⌚ Relógios, Joias & Presentes', icon: '⌚' },
   { id: 'casa', name: '🏠 Casa & Cozinha', icon: '🏠' },
-  { id: 'beleza', name: '💄 Beleza & Perfumaria', icon: '💄' },
-  { id: 'ferramentas', name: '🔧 Ferramentas', icon: '🔧' },
-  { id: 'games', name: '🎮 Games & Consoles', icon: '🎮' },
+  { id: 'eletrodomesticos', name: '🍳 Eletrodomésticos & Cozinha', icon: '🍳' },
+  { id: 'eletronicos', name: '🎧 Eletrônicos & Áudio', icon: '🎧' },
+  { id: 'celulares', name: '📱 Celulares & Acessórios', icon: '📱' },
   { id: 'esportes', name: '⚽ Esportes & Fitness', icon: '⚽' },
+];
+
+const DEFAULT_NICHES = [
+  { id: 'geral', name: '⚡ Geral / Lifestyle', description: 'Perfumes, tênis, roupas, relógios, joias, casa e achadinhos' },
+  { id: 'casa', name: '🏠 Casa & Cozinha', description: 'Panelas, potes, air fryer, cafeteira, cama/banho e utilidades' },
+  { id: 'pet', name: '🐾 Pet Shop', description: 'Ração, petiscos, areia, tapete higiênico, antipulgas e acessórios pet' },
+  { id: 'perfumaria', name: '💐 Perfumaria & Beleza', description: 'Perfumes importados/nacionais, colônias, kits presente e cuidados' },
+  { id: 'tenis', name: '👟 Somente Tênis', description: 'Apenas tênis esportivos, casuais e corrida (sem roupas ou acessórios)' },
+  { id: 'relogios_cordoes', name: '⌚ Relógios, Cordões & Joias', description: 'Relógios de pulso, cordões, correntes, prata 925, pulseiras e pingentes' },
+  { id: 'adidas_nike', name: '🔥 Adidas & Nike Originais', description: 'Somente produtos Adidas e Nike originais (tênis, roupas, mochilas)' },
+  { id: 'volta_as_aulas', name: '🎒 Volta às Aulas', description: 'Somente material escolar: mochilas, estojos, lancheiras, cadernos, lápis e canetas' }
 ];
 
 export default function App() {
@@ -99,6 +110,142 @@ export default function App() {
   const [nightPauseEnabled, setNightPauseEnabled] = useState(true);
   const [nightStart, setNightStart] = useState('07:30');
   const [nightEnd, setNightEnd] = useState('21:30');
+
+  // Aba Grupos & Nichos (Multi-Grupo Individual)
+  const [nicheProfiles, setNicheProfiles] = useState(DEFAULT_NICHES);
+  const [nicheGroups, setNicheGroups] = useState([]);
+  const [editingNicheGroupId, setEditingNicheGroupId] = useState(null);
+  const [ngSelectedGroupId, setNgSelectedGroupId] = useState('');
+  const [ngManualGroupName, setNgManualGroupName] = useState('');
+  const [ngNiches, setNgNiches] = useState(['casa']);
+  const [ngIntervalMinutes, setNgIntervalMinutes] = useState(25);
+  const [ngMaxPrice, setNgMaxPrice] = useState(0);
+  const [ngCopyStyle, setNgCopyStyle] = useState('urgencia');
+  const [ngSaving, setNgSaving] = useState(false);
+  const [ngTestingId, setNgTestingId] = useState(null);
+  const [ngFeedback, setNgFeedback] = useState(null);
+
+  const fetchNicheGroups = async () => {
+    try {
+      const res = await fetch('/api/niche-groups');
+      const data = await res.json();
+      if (data.success) {
+        if (Array.isArray(data.niches) && data.niches.length > 0) setNicheProfiles(data.niches);
+        setNicheGroups(data.groups || []);
+      }
+    } catch (e) { }
+  };
+
+  const toggleNgNiche = (nicheId) => {
+    setNgNiches(prev => {
+      if (nicheId === 'geral') return ['geral'];
+      const withoutGeral = prev.filter(n => n !== 'geral');
+      if (withoutGeral.includes(nicheId)) {
+        const next = withoutGeral.filter(n => n !== nicheId);
+        return next.length > 0 ? next : ['geral'];
+      }
+      return [...withoutGeral, nicheId];
+    });
+  };
+
+  const handleSaveNicheGroup = async () => {
+    const chosenGroupObj = groups.find(g => g.id === ngSelectedGroupId);
+    const finalGroupId = ngSelectedGroupId || '';
+    const finalGroupName = (ngManualGroupName.trim() || chosenGroupObj?.name || '').trim();
+    if (!finalGroupId && !finalGroupName) {
+      setNgFeedback({ type: 'error', text: 'Selecione um grupo na lista ou digite o nome do grupo.' });
+      return;
+    }
+    setNgSaving(true);
+    setNgFeedback(null);
+    try {
+      const res = await fetch('/api/niche-groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editingNicheGroupId || undefined,
+          groupId: finalGroupId,
+          groupName: finalGroupName,
+          niches: ngNiches,
+          intervalMinutes: Number(ngIntervalMinutes) || 25,
+          maxPrice: Number(ngMaxPrice) || 0,
+          copyStyle: ngCopyStyle,
+          enabled: true
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setNicheGroups(data.groups || []);
+        setEditingNicheGroupId(null);
+        setNgSelectedGroupId('');
+        setNgManualGroupName('');
+        setNgNiches(['casa']);
+        setNgIntervalMinutes(25);
+        setNgMaxPrice(0);
+        setNgFeedback({ type: 'success', text: `✅ Grupo "${data.group.groupName}" salvo com sucesso!` });
+      } else {
+        setNgFeedback({ type: 'error', text: data.error || 'Erro ao salvar grupo.' });
+      }
+    } catch (e) {
+      setNgFeedback({ type: 'error', text: 'Erro de conexão ao salvar grupo.' });
+    } finally {
+      setNgSaving(false);
+    }
+  };
+
+  const handleToggleNicheGroup = async (grp) => {
+    try {
+      const res = await fetch(`/api/niche-groups/${grp.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !grp.enabled })
+      });
+      const data = await res.json();
+      if (data.success) setNicheGroups(data.groups || []);
+    } catch (e) { }
+  };
+
+  const handleDeleteNicheGroup = async (grp) => {
+    if (!window.confirm(`Remover o grupo "${grp.groupName}" da automação por nicho?`)) return;
+    try {
+      const res = await fetch(`/api/niche-groups/${grp.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) {
+        setNicheGroups(data.groups || []);
+        setNgFeedback({ type: 'success', text: `🗑️ Grupo "${grp.groupName}" removido.` });
+      }
+    } catch (e) { }
+  };
+
+  const handleEditNicheGroup = (grp) => {
+    setEditingNicheGroupId(grp.id);
+    setNgSelectedGroupId(grp.groupId || '');
+    setNgManualGroupName(grp.groupName || '');
+    setNgNiches(Array.isArray(grp.niches) && grp.niches.length ? grp.niches : ['geral']);
+    setNgIntervalMinutes(grp.intervalMinutes || 25);
+    setNgMaxPrice(grp.maxPrice || 0);
+    setNgCopyStyle(grp.copyStyle || 'urgencia');
+    setNgFeedback(null);
+  };
+
+  const handleTestNicheGroup = async (grp) => {
+    setNgTestingId(grp.id);
+    setNgFeedback(null);
+    try {
+      const res = await fetch(`/api/niche-groups/${grp.id}/test`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        setNgFeedback({ type: 'success', text: `✅ Teste enviado em "${data.groupName}": ${data.productTitle} (${data.priceFormatted})` });
+        fetchNicheGroups();
+      } else {
+        setNgFeedback({ type: 'error', text: data.error || 'Nenhuma oferta encontrada para esse nicho agora.' });
+      }
+    } catch (e) {
+      setNgFeedback({ type: 'error', text: 'Erro ao disparar teste para o grupo.' });
+    } finally {
+      setNgTestingId(null);
+    }
+  };
 
   const handleTagChange = (val) => {
     setAffiliateTag(val);
@@ -423,7 +570,11 @@ export default function App() {
   useEffect(() => {
     fetchProducts(selectedCategory);
     checkWaStatus();
-    const interval = setInterval(checkWaStatus, 3000);
+    fetchNicheGroups();
+    const interval = setInterval(() => {
+      checkWaStatus();
+      fetchNicheGroups();
+    }, 5000);
     return () => clearInterval(interval);
   }, [selectedCategory]);
 
@@ -593,6 +744,25 @@ export default function App() {
             }}
           >
             <Bot size={16} /> Robô WhatsApp {isAutoPosting && '🟢 Ativo'}
+          </button>
+
+          <button
+            onClick={() => { setActiveTab('grupos'); fetchNicheGroups(); if (waStatus === 'ready' && groups.length === 0) fetchGroups(false); }}
+            style={{
+              background: activeTab === 'grupos' ? '#8b5cf6' : 'transparent',
+              color: activeTab === 'grupos' ? '#fff' : '#9ca3af',
+              fontWeight: 800,
+              fontSize: 13,
+              border: 'none',
+              padding: '6px 14px',
+              borderRadius: 6,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6
+            }}
+          >
+            <Sliders size={16} /> Grupos & Nichos {nicheGroups.filter(g => g.enabled).length > 0 && `(${nicheGroups.filter(g => g.enabled).length})`}
           </button>
         </div>
 
@@ -1522,6 +1692,322 @@ export default function App() {
       )}
 
       {/* MODAL DE PRÉVIA DO WHATSAPP */}
+      {/* ABA 3: GRUPOS & NICHOS (MULTI-GRUPO INDIVIDUAL) */}
+      {activeTab === 'grupos' && (
+        <main className="main-container" style={{ maxWidth: 1200, padding: '24px' }}>
+          <div style={{ marginBottom: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <h2 style={{ fontSize: 22, fontWeight: 900, color: '#fff', margin: 0 }}>
+                🎯 Grupos & Nichos Individuais
+              </h2>
+              <p style={{ fontSize: 13, color: '#9ca3af', margin: '4px 0 0' }}>
+                Configure grupos separados no WhatsApp com nichos exclusivos (Casa, Pet, Perfumaria, Somente Tênis, Relógios & Cordões, Adidas & Nike Originais) e intervalo próprio para cada um.
+              </p>
+            </div>
+            <button
+              onClick={() => fetchGroups(true)}
+              disabled={loadingGroups || waStatus !== 'ready'}
+              style={{
+                background: '#1f2937',
+                color: '#e5e7eb',
+                border: '1px solid #374151',
+                borderRadius: 8,
+                padding: '8px 14px',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: waStatus === 'ready' ? 'pointer' : 'not-allowed',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6
+              }}
+            >
+              <RefreshCw size={14} /> {loadingGroups ? 'Carregando grupos...' : 'Atualizar Grupos do WhatsApp'}
+            </button>
+          </div>
+
+          {ngFeedback && (
+            <div style={{
+              marginBottom: 16,
+              padding: '12px 16px',
+              borderRadius: 10,
+              fontSize: 13,
+              fontWeight: 600,
+              background: ngFeedback.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+              border: `1px solid ${ngFeedback.type === 'success' ? '#10b981' : '#ef4444'}`,
+              color: ngFeedback.type === 'success' ? '#34d399' : '#fca5a5'
+            }}>
+              {ngFeedback.text}
+            </div>
+          )}
+
+          {/* FORMULÁRIO ADICIONAR / EDITAR GRUPO */}
+          <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 20, marginBottom: 24 }}>
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#fff', marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>{editingNicheGroupId ? '✏️ Editar Grupo Nichado' : '➕ Adicionar Novo Grupo com Nicho Exclusivo'}</span>
+              {editingNicheGroupId && (
+                <button
+                  onClick={() => { setEditingNicheGroupId(null); setNgSelectedGroupId(''); setNgManualGroupName(''); setNgNiches(['casa']); setNgIntervalMinutes(25); setNgMaxPrice(0); }}
+                  style={{ background: 'transparent', border: '1px solid #374151', color: '#9ca3af', borderRadius: 6, padding: '4px 10px', fontSize: 12, cursor: 'pointer' }}
+                >
+                  Cancelar edição
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14, marginBottom: 16 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#9ca3af', fontWeight: 700, marginBottom: 6 }}>
+                  1. Selecionar Grupo do WhatsApp
+                </label>
+                <select
+                  value={ngSelectedGroupId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setNgSelectedGroupId(id);
+                    const found = groups.find(g => g.id === id);
+                    if (found) setNgManualGroupName(found.name);
+                  }}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 13 }}
+                >
+                  <option value="">-- Escolha um grupo conectado --</option>
+                  {groups.map(g => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#9ca3af', fontWeight: 700, marginBottom: 6 }}>
+                  Ou digite o Nome exato do Grupo
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Achadinhos Pet, Ofertas de Casa..."
+                  value={ngManualGroupName}
+                  onChange={(e) => setNgManualGroupName(e.target.value)}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 13 }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#9ca3af', fontWeight: 700, marginBottom: 6 }}>
+                  Intervalo deste grupo (minutos)
+                </label>
+                <input
+                  type="number"
+                  min={3}
+                  max={720}
+                  value={ngIntervalMinutes}
+                  onChange={(e) => setNgIntervalMinutes(e.target.value)}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 13 }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#9ca3af', fontWeight: 700, marginBottom: 6 }}>
+                  Preço Máximo (R$ — 0 = sem limite)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={ngMaxPrice}
+                  onChange={(e) => setNgMaxPrice(e.target.value)}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 13 }}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 12, color: '#9ca3af', fontWeight: 700, marginBottom: 8 }}>
+                2. Escolha o(s) Nicho(s) permitidos neste grupo (trava anti-vazamento ativa):
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+                {nicheProfiles.map(niche => {
+                  const selected = ngNiches.includes(niche.id);
+                  return (
+                    <button
+                      key={niche.id}
+                      type="button"
+                      onClick={() => toggleNgNiche(niche.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        cursor: 'pointer',
+                        background: selected ? 'rgba(139, 92, 246, 0.22)' : '#1f2937',
+                        border: selected ? '2px solid #8b5cf6' : '1px solid #374151',
+                        color: '#fff',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 3, display: 'flex', justifyContent: 'space-between' }}>
+                        <span>{niche.name}</span>
+                        {selected && <span style={{ color: '#a78bfa' }}>✓</span>}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#9ca3af', lineHeight: 1.35 }}>{niche.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12, color: '#9ca3af', fontWeight: 700 }}>Estilo de Copy:</span>
+                <select
+                  value={ngCopyStyle}
+                  onChange={(e) => setNgCopyStyle(e.target.value)}
+                  style={{ padding: '7px 10px', borderRadius: 8, background: '#1f2937', border: '1px solid #374151', color: '#fff', fontSize: 12 }}
+                >
+                  <option value="urgencia">🚨 Urgência / Oferta Relâmpago</option>
+                  <option value="achadinho">✨ Achadinho / Recomendação</option>
+                  <option value="direto">🎯 Direto ao Ponto</option>
+                </select>
+              </div>
+
+              <button
+                onClick={handleSaveNicheGroup}
+                disabled={ngSaving}
+                style={{
+                  background: '#8b5cf6',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '10px 20px',
+                  fontWeight: 800,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6
+                }}
+              >
+                <CheckCircle2 size={16} /> {ngSaving ? 'Salvando...' : (editingNicheGroupId ? 'Salvar Alterações' : 'Adicionar Grupo à Automação')}
+              </button>
+            </div>
+          </div>
+
+          {/* LISTA DE GRUPOS CONFIGURADOS */}
+          <div style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: 14, padding: 20 }}>
+            <h3 style={{ fontSize: 15, fontWeight: 800, color: '#fff', margin: '0 0 14px' }}>
+              📋 Grupos Nichados Configurados ({nicheGroups.length})
+            </h3>
+
+            {nicheGroups.length === 0 ? (
+              <div style={{ padding: 28, textAlign: 'center', color: '#9ca3af', fontSize: 13, background: '#0c1317', borderRadius: 10, border: '1px dashed #374151' }}>
+                Nenhum grupo nichado adicionado ainda. Escolha um grupo acima, selecione o nicho (ex: Casa, Pet, Perfumaria, Somente Tênis, Relógios & Cordões ou Adidas & Nike Originais) e defina o intervalo dele!
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14 }}>
+                {nicheGroups.map(grp => (
+                  <div
+                    key={grp.id}
+                    style={{
+                      background: '#0c1317',
+                      border: `1px solid ${grp.enabled ? '#25D366' : '#374151'}`,
+                      borderRadius: 12,
+                      padding: 16,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: 15, color: '#fff' }}>{grp.groupName}</div>
+                        <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
+                          ⏱️ A cada <strong>{grp.intervalMinutes} min</strong>
+                          {grp.maxPrice > 0 ? ` • Máx R$ ${grp.maxPrice}` : ''} • 📤 {grp.sentCount || 0} enviados
+                        </div>
+                      </div>
+                      <span style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        padding: '3px 8px',
+                        borderRadius: 99,
+                        background: grp.enabled ? 'rgba(37, 211, 102, 0.18)' : 'rgba(156, 163, 175, 0.15)',
+                        color: grp.enabled ? '#4ade80' : '#9ca3af'
+                      }}>
+                        {grp.enabled ? '🟢 ATIVO' : '⏸️ PAUSADO'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {(grp.niches || ['geral']).map(nId => {
+                        const prof = nicheProfiles.find(p => p.id === nId);
+                        return (
+                          <span key={nId} style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: 'rgba(139, 92, 246, 0.2)', color: '#c4b5fd', border: '1px solid rgba(139, 92, 246, 0.4)' }}>
+                            {prof ? prof.name : nId}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    {grp.lastStatus && (
+                      <div style={{ fontSize: 11, color: '#d1d5db', background: '#111827', padding: '7px 10px', borderRadius: 6, border: '1px solid #1f2937' }}>
+                        {grp.lastStatus}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                      <button
+                        onClick={() => handleToggleNicheGroup(grp)}
+                        style={{
+                          flex: 1,
+                          padding: '7px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          fontWeight: 700,
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          background: grp.enabled ? '#374151' : '#10b981',
+                          color: '#fff'
+                        }}
+                      >
+                        {grp.enabled ? '⏸️ Pausar' : '▶️ Ativar'}
+                      </button>
+
+                      <button
+                        onClick={() => handleTestNicheGroup(grp)}
+                        disabled={ngTestingId === grp.id || waStatus !== 'ready'}
+                        style={{
+                          flex: 1,
+                          padding: '7px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          fontWeight: 700,
+                          fontSize: 12,
+                          cursor: waStatus === 'ready' ? 'pointer' : 'not-allowed',
+                          background: '#2563eb',
+                          color: '#fff'
+                        }}
+                      >
+                        {ngTestingId === grp.id ? 'Enviando...' : '🚀 Testar Nicho'}
+                      </button>
+
+                      <button
+                        onClick={() => handleEditNicheGroup(grp)}
+                        style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid #374151', background: '#1f2937', color: '#e5e7eb', fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+                      >
+                        ✏️
+                      </button>
+
+                      <button
+                        onClick={() => handleDeleteNicheGroup(grp)}
+                        style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid #7f1d1d', background: 'rgba(239, 68, 68, 0.15)', color: '#fca5a5', fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
       {previewProduct && (
         <div style={{
           position: 'fixed',

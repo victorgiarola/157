@@ -34,3 +34,10 @@ yarn-error.log*
 *.njsproj
 *.sln
 *.sw?
+
+# Session & temporary scraper/auth data
+.ml_auth/
+.wwebjs_auth/
+.wwebjs_cache/
+scratch/
+*.bak
